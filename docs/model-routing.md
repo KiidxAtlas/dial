@@ -23,6 +23,8 @@ and context-window override so the old route cannot mask the new choice.
 
 `[retry]` bounds provider retries. `max_attempts` defaults to 10, `max_delay_secs` to 300, and quota resets are not waited out unless `wait_for_quota_reset = true`. `[retry.fallback_chains]` is keyed by a role name (`default` for the main session, or a worker role such as `task`, `small`, `tester`, `coach`), by an exact `provider/model` identity, or by a `provider/*` wildcard. When several keys match, precedence is: role key, then exact `provider/model`, then `provider/*`; only the first match is used. Each value is an ordered list of bare model names (same provider), qualified `provider/model` selectors, or `@role` references.
 
+With quota waits enabled, Dial waits for the later of the quota reset and `Retry-After`. If that exceeds the retry budget, Dial stops rather than retrying early. Temporary throttles without a delay hint use exponential backoff with jitter. Request timing counts these waits in `retry_backoff_ms`, not `generation_ms`.
+
 `retry.fallback_on` chooses which failures move a request to its chain: `"any"` (default) is throttling, quota, transient and authentication failures; `"usage-limit"` is throttling and quota exhaustion only; `"except-usage-limit"` is transient and authentication failures only. Payload, context-overflow and fatal errors never fall back.
 
 The main session returns to its primary model once the fallback's cooldown (the server's retry-after, else 5 minutes) elapses, when `retry.fallback_revert` is `cooldown-expiry` (the default). With `never`, it stays on the fallback until you switch models with `/model`. A request already in flight is never switched; the return happens at the next request boundary, and both the fallback's first reply and the return to the primary are announced. Delegated workers consult the chain for their role after their configured routes. A worker moves to a fallback model only when its provider failed before it did any work, and is never restarted partway through a job; it does not return to the primary because each worker is a single job. A worker pinned to a named model profile is not substituted.
@@ -122,14 +124,14 @@ In the picker, `Tab` switches between the sidebar and list; `Enter` or `Right` e
 | `listen` (Hearing) | Hears tool audio, such as `sys://screen/sound/<anchor>` clips, when the main model's route cannot take audio input, and returns its account to the main model as text. Needs a model with declared audio input on a Chat Completions or Gemini route (for example `gemini-3.8-flash`); declare others with `audio = true` under `[model_profiles.NAME.capabilities]` | None. A main model with audio input hears the clips itself; otherwise the result says how to assign one |
 | `turn_drafter` | Experimental turn optimizer: rewrites each user message into a structured prompt before the main model sees it. Listed in /roles only while `experimental.turn_optimizer` is on (see [agent-loop](agent-loop.md#turn-optimizer-experimental)) | `main` (a separate request with the drafter's own system prompt) |
 
-### Companion conversation and workers
+### Companion and Task models
 
-In Desktop, open **Settings → Companion** and choose the **Conversation model** and **Work model**.
+In Desktop, open **Settings → Companion** and choose the **Companion model** and **Task model**.
 Both roles use the chat model picker. Choosing a model saves its provider, endpoint and account
 when applicable, without requiring a test request first. If a previously saved name matches
 multiple routes, click **Choose exact route** to reopen the picker with that model in the search box.
-Work model uses the shared **Task** role. You can also assign **Companion conversation** and
-**Task workers** in `/roles`, or set `model_roles.companion` and `model_roles.task` using the
+Task model uses the shared **Task** role. You can also assign **Companion** and
+**Task** in `/roles`, or set `model_roles.companion` and `model_roles.task` using the
 provider/model format above. Select **Main model (fallback)** to clear the assignment and follow the main model for that Companion engine.
 Assignments apply when that engine starts.
 

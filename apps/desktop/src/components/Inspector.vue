@@ -10,6 +10,7 @@ import ActivityWatch from './ActivityWatch.vue';
 import InspectorActivity from "./InspectorActivity.vue";
 import InspectorChanges from "./InspectorChanges.vue";
 import InspectorPlan from "./InspectorPlan.vue";
+import InspectorResearch from "./InspectorResearch.vue";
 
 // Each panel (and the terminal emulator, editor and browser code behind it) loads on first visit.
 const BrowserPane = defineAsyncComponent(() => import("./workspace/BrowserPane.vue"));
@@ -29,10 +30,16 @@ const toolTabs = [
   { id: "files", label: "Files", icon: "files" },
   { id: "terminal", label: "Terminal", icon: "terminal" },
   { id: "browser", label: "Browser", icon: "globe" },
+  { id: "research", label: "Research", icon: "book" },
 ] as const;
 const workers = { id: "workers", label: "Workers", icon: "workers" } as const;
 const peers = { id: "peers", label: "Peers", icon: "chat" } as const;
-const dockTabs = [...toolTabs, workers];
+const dockTabs = [
+  { id: "files", label: "Files", icon: "files" },
+  { id: "terminal", label: "Terminal", icon: "terminal" },
+  { id: "browser", label: "Browser", icon: "globe" },
+  workers,
+] as const;
 const blockTabs = [...dockTabs, peers];
 /** Less used panels, in the overflow menu. */
 const auxiliary = [
@@ -194,6 +201,7 @@ function resizeByKey(event: KeyboardEvent) {
     <InspectorChanges :snap="snap" :active="shown('changes')" :visible="documentVisible && shown('changes')" :expanded="expanded" />
     <InspectorPlan v-if="ui.inspectorTab === 'plan'" :snap="snap" />
     <InspectorActivity :snap="snap" :active="shown('activity')" />
+    <InspectorResearch :snap="snap" :active="shown('research')" />
 
     <section v-for="tab in blocks" :key="tab.id" v-show="visiblePanel(tab.id)"
       class="block" :class="{ dock: ui.dockedPanel === tab.id && ui.inspectorTab !== tab.id }" :aria-label="`${tab.label} panel`">

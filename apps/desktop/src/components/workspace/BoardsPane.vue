@@ -723,10 +723,10 @@ onBeforeUnmount(() => {
 .captures summary { cursor: pointer; font-size: var(--text-sm); color: var(--text-muted); } .captures[open] summary { margin-bottom: var(--space-sm); }
 
 /* Keep every tool visible without sideways scrolling in a narrow panel. */
-.tabs { display: flex; align-items: center; border-bottom: 1px solid var(--border); position: sticky; top: -4px; background: var(--sidebar); z-index: 1; padding-top: var(--space-xs); flex: none; }
-.tabs nav { flex: 1; display: flex; flex-wrap: wrap; gap: var(--space-xxs); min-width: 0; } .tabs .icon { border-color: transparent; background: transparent; color: var(--text-muted); } .tabs .icon:hover { color: var(--text); }
-.tabs nav button { flex: 1 1 auto; border: 0; border-radius: 6px 6px 0 0; background: transparent; color: var(--text-muted); padding: 7px var(--space-xs-sm); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
-.tabs nav button:hover { color: var(--text); } .tabs nav button.on { color: var(--text-strong); border-bottom-color: var(--accent); }
+.tabs { display: flex; align-items: center; gap: var(--space-xs); padding-bottom: var(--space-xs); position: sticky; top: -4px; background: var(--sidebar); z-index: 1; padding-top: var(--space-xs); flex: none; }
+.tabs nav { flex: 1; display: flex; flex-wrap: wrap; gap: var(--space-xxs); min-width: 0; padding: var(--space-xxs); border-radius: var(--radius-sm); background: var(--active); } .tabs .icon { border-color: transparent; background: transparent; color: var(--text-muted); } .tabs .icon:hover { color: var(--text); }
+.tabs nav button { flex: 1 1 auto; min-height: 26px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-muted); padding: 0 var(--space-xs-sm); white-space: nowrap; }
+.tabs nav button:hover { color: var(--text); } .tabs nav button.on { background: var(--raised); color: var(--text); box-shadow: var(--shadow-lift); }
 .tabs .dot { width: 6px; height: 6px; box-shadow: none; }
 .pane { flex: 1 1 0; min-height: 220px; overflow: auto; display: grid; gap: var(--space-sm); min-width: 0; align-content: start; }
 .pane.fill { display: flex; flex-direction: column; } .pane.fill > * { flex: none; }

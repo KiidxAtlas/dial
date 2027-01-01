@@ -2,6 +2,9 @@
 
 The `bash` tool runs a command with the shell chosen by `shell.backend` (default `auto`): Dial's embedded Bash-compatible engine on macOS, Linux and Windows. Bundled utilities resolve before the machine's `PATH`, so installing Git Bash or changing GNU/BSD utilities does not change the default command implementation. Builds without `embedded-shell` fall back to system Bash (`/bin/bash` on Unix, Git Bash on Windows), then PowerShell on Windows. The tool runs from the workspace root. Supply `cwd` to select an existing directory inside the workspace. A simple leading `cd PATH &&` is extracted into the working directory only when PATH resolves to a directory inside the workspace; shell expansions and compound commands are left to the shell. Any other `cd` is not extracted and runs inside the shell, where the sandbox (if enabled) still applies.
 
+In the embedded shell, all stages of a pipeline run at the same time, including loops, groups and
+functions. Bundled commands can read process substitutions such as `diff <(sort a) b`.
+
 If the configured backend can run PowerShell, Dial does not apply Bash-based read-only or
 reusable approval rules to those commands. Read-only mode refuses them; Ask and Write require
 one-time approval instead of inferring that a command is safe from its Bash syntax.
@@ -15,13 +18,15 @@ Sessions recorded before the `bash` command schema advertised a length limit can
 
 By default, commands run with stdin at EOF and stdout/stderr captured, without allocating an interactive terminal. Native foreground, named-session and managed shell routes report controller-owned launch context in `execution.shell_launch`, mirrored in `shell_launch` result data and a short factual note. This identifies stdin (`eof`, `pipe` or `terminal`), captured output, terminal allocation and the managed job name when known. Job observations retain the launch context; pre-start refusals and non-shell eval cells do not invent it. These facts describe Dial's launch, not redirections or terminals a descendant may create, and do not establish that the host lacks interactive capabilities. A zero exit code is process status, not proof that the requested application behavior worked; an application can print an error or skip its work and still exit zero.
 
-Commands are placed in a dedicated process group. The tool combines stdout and stderr, streams output while running, and bounds retained output while preserving diagnostic lines. The configured timeout defaults to 300 seconds; a positive `timeout` argument requests a shorter duration, capped by the configured limit. A timeout of zero in configuration disables the deadline. Long-lived services should be started with the managed background tool rather than detached from foreground Bash.
+Commands are placed in a dedicated process group. The tool combines stdout and stderr, streams output while running, and bounds retained output while preserving diagnostic lines. The configured timeout defaults to 300 seconds; a positive `timeout` argument requests a shorter duration, capped by the configured limit. A timeout of zero in configuration disables the deadline. On Unix, stopping a running command also stops descendants that moved to another process group in the same session, as `timeout` does with its child; a process that started its own session is left running. Long-lived services should be started with the managed background tool rather than detached from foreground Bash.
 
 Stopping a command and cleaning up after it are reported separately: if Dial cannot establish that external processes stopped, it reports uncertain effects rather than assuming nothing ran.
 
 With default settings and managed jobs available, a `check:true` shell call that omits both
 `timeout` and `background` can move to a managed job after 30 seconds. That handoff isn't
-a passing check. Other commands move after 60 seconds in interactive sessions. A configured positive `shell.auto_background_secs` takes precedence.
+a passing check. Other eligible shell commands move after 60 seconds in interactive sessions
+and in unattended runs without an explicit timeout. A positive `shell.auto_background_secs`
+takes precedence. The handoff notice omits commands longer than 256 bytes, not their output.
 
 If the volume is full when opening an output artifact, the shell can still start with bounded
 in-memory capture (foreground head/tail or background ring). Dial flags the artifact failure,
@@ -116,6 +121,9 @@ permission failures, network connects and binds, and files written and read. Lib
 interpreter search probes are filtered out, and the summary reports how many were. The raw trace
 stays under `.tmp/` for `grep`. Tracing cannot be combined with `background`, `pty` or `session`.
 On other platforms, or without `strace`, the call is refused and nothing runs.
+
+Dial leaves `trace`, `session` and `pty` out of the offered `bash` parameters when the platform,
+the shell backend or `shell.no_pty` rules them out. A call that passes one anyway is still refused.
 
 System Bash enriches missing-command diagnostics for known Python, pip and Node alternatives using
 builtin lookup in the failing command's current PATH/cwd; it never runs a candidate to probe it.

@@ -31,7 +31,7 @@ override, the global assignment stays intact.
   **Verify for this role** explicitly runs a small synthetic probe. A valid result needs nonempty,
   finite vectors of one stable dimension across inputs. Merely appearing in a listing is not proof;
   server declarations and successful probes are labeled separately. Listing does not run the probe.
-  **Download & use** in either **Roles & presets** or **Model library → Embedding models** can
+  **Download & use** in either **Roles & presets** or **Local models → More → Embedding models** can
   pull a suggested Ollama model during a running turn. The saved default is applied to the open
   chat between turns rather than interrupting its work.
 

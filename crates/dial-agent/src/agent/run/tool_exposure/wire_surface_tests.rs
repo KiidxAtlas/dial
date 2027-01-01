@@ -21,6 +21,102 @@ fn name(schema: &Value) -> &str {
 }
 
 #[test]
+fn compact_requests_reduce_fixed_bytes_without_changing_tool_contracts() {
+    use crate::agent::run::public_tools;
+    use crate::runtime::arguments::strip_property_descriptions;
+
+    for unattended in [false, true] {
+        let measure = |enabled, compact| {
+            let overlay =
+                format!("{HOSTED}\n[efficiency]\nenabled={enabled}\ncompact_requests={compact}");
+            with_agent(&overlay, |agent| {
+                agent.modes.launch.unattended = unattended;
+                agent.rebuild_system();
+                let (offer, mut chat) = request(agent, agent.system_messages());
+                let prompt = chat
+                    .messages
+                    .iter()
+                    .filter_map(|m| m["content"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(prompt.contains("Eval launchers:"));
+                assert!(prompt.contains("`dial.cases(name, predicate, yes, no)`"));
+                assert!(!prompt.contains("Counterexample search in eval:"));
+                public_tools::project_request(agent, &mut chat, &offer);
+                let routes: Vec<_> = chat
+                    .tools
+                    .iter()
+                    .map(|t| t[tool_offer::PUBLIC_ROUTES].clone())
+                    .collect();
+                for tool in &mut chat.tools {
+                    tool_offer::strip_bookkeeping(tool);
+                }
+                let bytes = serde_json::to_vec(&chat.tools).unwrap().len();
+                let shell = chat.tools.iter().find(|t| name(t) == "shell").unwrap();
+                assert!(
+                    shell["function"]["parameters"]["properties"]["check"]["description"]
+                        .is_string()
+                );
+                assert!(agent.parameter_help("edit").unwrap().contains("input"));
+                for tool in &mut chat.tools {
+                    tool["function"]["description"] = Value::Null;
+                    let params = &mut tool["function"]["parameters"];
+                    strip_property_descriptions(params);
+                    // Removing help can make shared properties identical. As in dispatch,
+                    // restore definitions factored into the group before comparing.
+                    if params["oneOf"].is_array() {
+                        let common = params["properties"].clone();
+                        for branch in params["oneOf"].as_array_mut().unwrap() {
+                            strip_property_descriptions(branch);
+                            for (key, prop) in
+                                branch["properties"].as_object_mut().into_iter().flatten()
+                            {
+                                if prop.as_object().is_some_and(|p| p.is_empty()) {
+                                    *prop = common[key].clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                (prompt.len(), bytes, routes, chat.tools)
+            })
+        };
+        let (system, schemas, routes, tools) = measure(true, false);
+        let (short, projected, offered, contracts) = measure(true, true);
+        eprintln!(
+            "unattended={unattended}: system {system} -> {short}, schemas {schemas} -> {projected} bytes"
+        );
+        if unattended {
+            let names: Vec<_> = contracts.iter().map(name).collect();
+            assert_eq!(names, ["shell", "edit", "eval", "read", "tools", "write"]);
+            assert!(
+                short + 400 < system,
+                "task catalog not compact: {short} vs {system}"
+            );
+            assert!(
+                projected <= 6_780,
+                "compact tool definitions grew: {projected}"
+            );
+            assert!(
+                short + projected <= 12_000,
+                "compact task request grew: {short} + {projected}"
+            );
+        } else {
+            assert_eq!(offered, routes);
+            assert_eq!(contracts.len(), tools.len());
+        }
+        // Whatever stays offered keeps the same arguments and validation.
+        for after in &contracts {
+            let before = tools.iter().find(|tool| name(tool) == name(after)).unwrap();
+            assert_eq!(before, after, "{}", name(after));
+        }
+        // The task index should offset naming the tools a compact offer defers.
+        assert!(short <= system + 100 && projected + 100 < schemas);
+        assert_eq!(measure(false, true), measure(false, false));
+    }
+}
+
+#[test]
 fn coding_core_shell_defaults_to_run_but_still_rejects_unknown_actions() {
     use crate::agent::run::public_tools;
     for coding in [false, true] {
@@ -243,4 +339,46 @@ fn plain_routes_and_hermetic_runs_are_unchanged() {
             assert_eq!(chat.tools, before.tools);
         }
     });
+}
+
+#[test]
+fn compact_task_runs_can_load_what_their_offer_defers() {
+    with_agent(
+        &format!("{HOSTED}\n[efficiency]\nenabled=true\ncompact_requests=true"),
+        |agent| {
+            agent.modes.launch.unattended = true;
+            let offered = agent.offered();
+            assert!(!offered.iter().any(|tool| tool == "grep"));
+            let loadable = agent.discoverable_tools(&offered);
+            for tool in ["grep", "verify", "bg"] {
+                assert!(loadable.iter().any(|(name, _)| name == tool), "{tool}");
+            }
+            load_tools(agent, json!({"names":["grep"]}));
+            assert!(agent.offered().iter().any(|tool| tool == "grep"));
+        },
+    );
+}
+
+#[test]
+fn minimal_unattended_keeps_explicit_loads_and_attended_defaults() {
+    let attended = with_agent(HOSTED, |agent| agent.offered());
+    with_agent(
+        &format!("{HOSTED}\n[efficiency]\nminimal_unattended=true"),
+        |agent| {
+            assert_eq!(agent.offered(), attended);
+            agent.modes.launch.unattended = true;
+            let offered = agent.offered();
+            assert!(!offered.iter().any(|tool| tool == "eval"));
+            for tool in ["eval", "verify", "grep"] {
+                assert!(
+                    agent
+                        .discoverable_tools(&offered)
+                        .iter()
+                        .any(|(name, _)| name == tool)
+                );
+            }
+            load_tools(agent, json!({"names":["eval"]}));
+            assert!(agent.offered().iter().any(|tool| tool == "eval"));
+        },
+    );
 }

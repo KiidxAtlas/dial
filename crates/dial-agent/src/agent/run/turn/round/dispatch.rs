@@ -95,7 +95,12 @@ impl Agent<'_> {
         let mut image = None;
         let mut preflight = None;
         if form.is_none() && parallel.is_empty() {
-            preflight = self.native_edit_preflight(turn, call, ui);
+            preflight = turn
+                .search_budget
+                .as_mut()
+                .and_then(|budget| budget.refuse(call))
+                .map(skipped_output)
+                .or_else(|| self.native_edit_preflight(turn, call, ui));
         }
         let controller_blocked = preflight.is_some() || form.is_some();
         let mut tool_seconds = 0.0;
@@ -204,6 +209,9 @@ impl Agent<'_> {
                         prerequisites,
                     };
                     if argument_errors.contains_key(&candidate_index)
+                        // Keep bounded web calls on the serial admission path above.
+                        || (turn.search_budget.is_some()
+                            && matches!(candidate.name.as_str(), "web_search" | "web_fetch"))
                         || !admission.admits(
                             engine,
                             candidate,
@@ -293,7 +301,7 @@ impl Agent<'_> {
                         };
                         launch_sources.insert(index + offset, sources);
                     }
-                    let full_ids = self.full_result_ids();
+                    let full_ids = self.visible_read_ids();
                     let read_reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let outputs =
                         self.dispatch_dependency_wave(backend, &group, ui, Some(&read_reuse));
@@ -346,7 +354,7 @@ impl Agent<'_> {
                     let group_started = Instant::now();
                     let reused_before = streamed.as_ref().map_or(0, |s| s.statistics().1);
                     let mut steering = Vec::new();
-                    let full_ids = self.full_result_ids();
+                    let full_ids = self.visible_read_ids();
                     let read_reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let outputs = crate::agent::run::dispatch::parallel_round_reads(
                         ParallelToolContext {
@@ -466,7 +474,7 @@ impl Agent<'_> {
                     }
                     let shell_changes = self.begin_shell_changes(call, ui);
                     let started = Instant::now();
-                    let full_ids = self.full_result_ids();
+                    let full_ids = self.visible_read_ids();
                     let reuse = engine.reusable_reads(|id| full_ids.contains(id));
                     let (mut out, action) =
                         crate::agent::run::public_tools::with_callback_offer(request_tools, || {

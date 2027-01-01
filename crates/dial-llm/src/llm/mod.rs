@@ -370,6 +370,7 @@ pub struct ProviderTool {
 pub struct ProviderToolResult {
     pub text: String,
     pub is_error: bool,
+    pub data: Option<Value>,
 }
 
 impl ProviderTool {
@@ -384,6 +385,9 @@ impl ProviderTool {
         if let Some(result) = &self.result {
             record["text"] = json!(result.text);
             record["is_error"] = json!(result.is_error);
+            if let Some(data) = &result.data {
+                record["data"] = data.clone();
+            }
         }
         record
     }
@@ -1292,9 +1296,9 @@ fn lift_calls(reply: &mut Reply, url: &str, tools: &[Value]) {
         .collect();
     // Parse into a candidate: rejecting an unoffered call must not erase quoted source text.
     let mut candidate = reply.clone();
-    text_tool_calls::apply(&mut candidate);
+    text_tool_calls::apply(&mut candidate, tools);
     text_tool_calls::apply_pythonic(&mut candidate, &offered);
-    text_tool_calls::apply_from_reasoning(&mut candidate);
+    text_tool_calls::apply_from_reasoning(&mut candidate, tools);
     if !candidate.tool_calls.is_empty()
         && candidate
             .tool_calls

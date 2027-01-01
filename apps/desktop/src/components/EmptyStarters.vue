@@ -158,7 +158,7 @@ const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] :
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   box-shadow: inset 0 0 0 1px var(--border);
-  animation: rise 360ms 160ms var(--ease) both;
+  animation: rise var(--dur-slow) 80ms var(--ease) both;
 }
 .recent-label {
   padding: var(--space-xxs) var(--space-sm) var(--space-xs);
@@ -193,7 +193,7 @@ const starters = computed(() => [...(resume.value ? [{ resume: resume.value }] :
   font-size: var(--text-xs);
   color: var(--text-faint);
   text-shadow: var(--hero-shadow);
-  animation: rise var(--dur-base) 120ms var(--ease) both;
+  animation: rise var(--dur-slow) 80ms var(--ease) both;
 }
 .tips kbd {
   padding: 1px 5px;

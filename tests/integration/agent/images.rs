@@ -114,8 +114,8 @@ fn check_external_image_access(approval: &str, grants_directory: bool) {
     assert_eq!(report.outcome, TurnOutcome::Completed);
     assert_eq!(
         ui.images.len(),
-        2,
-        "initial attachment and explicit reread both preview; identical pixels add no new preview"
+        2 + usize::from(grants_directory),
+        "the attachment, its reread and a sibling read from a granted directory each preview"
     );
     let reads: Vec<_> = ui
         .results

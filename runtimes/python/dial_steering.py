@@ -367,15 +367,49 @@ def prompt(tokenizer, value, complete=False, tools=None):
     return tokens
 
 
-def _load_mlx_lm(model_path, adapter):
+def install_mlx_compat(engine, utils=None):
+    """Normalize known checkpoint aliases only in Dial's pinned MLX runtime."""
     import importlib
-    try:
-        utils=importlib.import_module('mlx_lm.utils')
-        remapping=getattr(utils,'MODEL_REMAPPING',None)
-        if isinstance(remapping,dict):
-            remapping.setdefault('qwen4_moe','qwen4_exp')
-    except ImportError:
-        pass
+    if utils is None:
+        try:
+            utils = importlib.import_module(f'{engine}.utils')
+        except ImportError:
+            return
+    mapping = getattr(utils, 'MODEL_REMAPPING', None)
+    if not isinstance(mapping, dict):
+        return
+    if engine == 'mlx_lm':
+        mapping.setdefault('qwen4_moe', 'qwen4_exp')
+        return
+    if 'qwen4_moe' in mapping:
+        return
+    # Registry remapping alone leaves the nested vision tower with an unknown type.
+    # Normalize the fresh config before MLX builds either tower, never the files.
+    original = utils.load_config
+    processor_ready = False
+
+    def load_config(*args, **kwargs):
+        nonlocal processor_ready
+        config = original(*args, **kwargs)
+        if config.get('model_type') == 'qwen4_moe' and not config.get('model_file'):
+            # AutoProcessor reads the original file independently of load_config.
+            if not processor_ready:
+                from mlx_vlm.models import qwen4_exp
+                qwen4_exp.install_auto_processor_patch('qwen4_moe', qwen4_exp.Qwen3VLProcessor)
+                processor_ready = True
+            config['model_type'] = 'qwen4_exp'
+            for tower in ('text', 'vision'):
+                child = config.get(f'{tower}_config')
+                if isinstance(child, dict) and child.get('model_type') == f'qwen4_moe_{tower}':
+                    child['model_type'] = f'qwen4_exp_{tower}'
+        return config
+
+    utils.load_config = load_config
+    mapping['qwen4_moe'] = 'qwen4_exp'
+
+
+def _load_mlx_lm(model_path, adapter):
+    install_mlx_compat('mlx_lm')
     from mlx_lm import load as mlx_load
     model,tokenizer=mlx_load(model_path,adapter_path=adapter,tokenizer_config={'trust_remote_code':False})
     return text_model(model),tokenizer
@@ -389,6 +423,7 @@ def load(request):
         try:
             from mlx_lm.tokenizer_utils import load as load_tokenizer
             from mlx_vlm import load as vlm_load
+            install_mlx_compat('mlx_vlm')
             model,processor=vlm_load(model_path,adapter_path=adapter,trust_remote_code=False)
         except (ImportError,NotImplementedError,ValueError) as error:
             if isinstance(error,ValueError) and 'not supported' not in str(error).lower():

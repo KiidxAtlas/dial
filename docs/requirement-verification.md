@@ -2,7 +2,7 @@
 
 Dial can map **declared requirements to observed verification**, without interpreting an English completion claim as proof. This is opt-in operator configuration; ordinary answers still need no checklist.
 
-For requests that ask for every qualifying result, Dial's built-in guidance asks the model to enumerate candidates systematically and check for omissions. This guidance does not replace an independent completeness test.
+For requests that ask for every qualifying result, Dial's built-in guidance asks the model to enumerate candidates systematically and check for omissions unless [`habits.exhaustive_checks`](agent-loop.md#working-habits) is off. This guidance does not replace an independent completeness test.
 
 In unattended runs, Dial can defer completion once when the only passing check compares a file's contents against a short value the run itself printed earlier. The follow-up asks for independent evidence, such as comparing the saved output with a separately enumerated result set. This heuristic does not certify completeness.
 
@@ -20,7 +20,10 @@ run gets a [result review](#result-review).
 By default the model decides how to confirm its result, and an unattended run can finish without a
 recorded check. The model's statement that it compared the result is accepted but earns no
 verification credit. A latest check that failed and was not followed by a pass still blocks
-completion. With `verification.completion_evidence = true`, Dial withholds completion without a
+completion, with one exception: a later check that exits 0 in a form that earns no credit
+(`diff a b; rm tmp`, `pytest | tail -5`) lifts the block if its checks print their failures and the
+output shows none. Dial then finishes without asking for a rerun and discloses that the pass was
+not counted. Silent checks (`[[ … ]]`, `grep -q`), redirected output and `|| true` keep blocking. With `verification.completion_evidence = true`, Dial withholds completion without a
 passing check, and asks once for a comparison with raw records if no check reads the inputs the
 request names.
 The former `verification.explicit_checks_only` setting is
@@ -39,7 +42,9 @@ now the only behavior and is dropped from saved configuration.
 - **Shell checks:** Mark the command with `check:true` and make it fail on a mismatch, for example
   `grep -q '^ok$' result.txt`, `jq -e '.count == 4' result.json` or an inline script that raises.
   `console.assert` only logs, so it never fails a check. Preserve upstream failures too: `|| true`
-  or a trailing display command can hide a failed check.
+  or a trailing display command can hide a failed check. `!` counts only before one plain `grep`,
+  `rg`, `git grep` or `test` with its errors visible (`! grep -q TODO src/a.py`); like
+  `if grep …; then exit 1; fi`, it also passes when the file is missing.
 - **Live behavior:** Observe the real service response and check the status and fields that matter.
   An HTTP success alone does not prove the body or side effects are correct. To record a passing
   check, use a configured check or a foreground shell check that exits nonzero on a mismatch.
@@ -68,7 +73,9 @@ For shell checks, Dial credits exit 0 only when bash's own rules guarantee that 
 check would have made the script exit nonzero. It parses the command and tracks `set -e` and
 `set -o pipefail` statement by statement. A pass counts when the final statement is the check;
 when earlier checks stop the script on failure (`set -e`, `|| exit 1`, `|| { echo why; exit 1; }`,
-`test X && exit 1`); or when a trailing message follows such guarded work. Upstream pipeline
+`test X && exit 1`); when they record it in a variable (`check || fail=1`) that the script requires
+to be 0 at the end (`[ $fail = 0 ]`, `exit $fail`); or when a trailing message follows such guarded
+work. The variable must start at 0, never be reset, and not be set in a subshell. Upstream pipeline
 stages that only read or filter text (`head -1 f | grep -qx …`) need no `pipefail`, because the
 check sees empty input if they fail. A zero exit is not credited when a working upstream stage
 runs without `pipefail`, when `|| true` / `|| echo` or `!` follows a check, when a check runs in
@@ -352,13 +359,23 @@ second review. A review that times out (120 seconds) or returns no verdict is sk
 the session. A review never counts as a passing check. Completion evidence reports it as
 `checks.result_review_status`: `not_run`, `skipped`, `no_finding`, `unresolved` or `tested`.
 
+The review is also skipped when a passing shell check already recomputed the result another way. The
+check must read every named input with `grep`, `awk` or inline Python and compare the values with the
+saved result. Its patterns must share no literal text with the turn's other commands, and it may pick
+fields by position (`$3`, `split()[2]`) only if they did not. Comparing a whole field with fixed
+values (`$3 == "[ERROR]"`, `$3 ~ /^\[(ERROR|INFO)\]$/`) counts as a field read, not as shared text.
+Splitting into lines, or at a visible separator such as `] `, is not the same as reading whitespace
+fields. Shell functions that the check defines and calls are read too. Repeating a reading repeats
+its mistake, so that still gets a review, as do checks Dial cannot read this way (script files and
+Eval).
+
 It is skipped when a project test or configured check passed, in attended, hermetic and plan-mode
-runs, and past a deadline or cost cap. It is on by default and has its own setting, independent of
+runs, and past a deadline or cost cap. It is off by default and has its own setting, independent of
 `verification.review`:
 
 ```toml
 [verification]
-result_review = false
+result_review = true
 ```
 
 ## Quality review before finishing

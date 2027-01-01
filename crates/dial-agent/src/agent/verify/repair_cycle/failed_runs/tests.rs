@@ -86,3 +86,27 @@ fn compiler_locations_count_and_bare_names_do_not() {
     );
     assert!(diagnostic_naming("wrote main.c: done\n", "main.c").is_none());
 }
+
+#[test]
+fn a_longer_file_name_is_not_the_changed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("run.py"), "ok").unwrap();
+    let changed = vec!["run.py".to_owned()];
+    let error =
+        |file: &str| format!("  File \"/app/{file}\", line 46\nSyntaxError: invalid syntax\n");
+    for (command, file, open) in [
+        ("python3 /tmp/check_run.py", "check_run.py", 0),
+        ("python3 run.py.bak", "run.py.bak", 0),
+        ("python3 my-run.py", "my-run.py", 0),
+        // The changed file runs too, but the error is in the other script.
+        ("python3 run.py; python3 check_run.py", "check_run.py", 0),
+        ("python3 check_run.py; python3 ./run.py", "run.py", 1),
+        ("python3 run.py", "run.py", 1),
+    ] {
+        let mut runs = FailedRuns::default();
+        let output = error(file);
+        runs.observe(dir.path(), &changed, &run("bash", command, true, &output));
+        assert_eq!(runs.unresolved(dir.path()).len(), open, "{command}");
+    }
+    assert!(diagnostic_naming("domain.c:3:5: error: expected ';'\n", "main.c").is_none());
+}

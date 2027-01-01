@@ -320,6 +320,10 @@ pub const MAX_BATCH_RESULT_PERCENT: u32 = 80;
 #[serde(default, deny_unknown_fields)]
 pub struct EfficiencyConfig {
     pub enabled: bool,
+    /// Shorten Eval guidance, tool descriptions and hosted shell previews (on by default).
+    pub compact_requests: bool,
+    /// Opt into a smaller initial offer and policy for compact unattended runs.
+    pub minimal_unattended: bool,
     /// Bounded initial source preservation in unattended task sessions. The copies are taken
     /// silently; the model hears of one only when its original disappears or shrinks.
     pub preserve_task_inputs: bool,
@@ -327,8 +331,8 @@ pub struct EfficiencyConfig {
     pub evidence_stall_rounds: u32,
     pub small_case_guard: bool,
     pub ambient_context_bytes: usize,
-    /// Bytes of a successful, artifact-retained inspection result the model sees inline; 0 keeps the
-    /// whole result up to the per-model output limit. Errors and edits are never reduced.
+    /// Explicit preview budget for successful, artifact-retained inspections. Zero uses the
+    /// automatic route and model limits. Errors and edits are never reduced by this budget.
     pub tool_preview_bytes: usize,
     /// Append a transient task evidence packet (active todo, findings, constraints) to every request
     /// while a task is in progress. Off keeps requests to the conversation plus a short task focus.
@@ -349,6 +353,8 @@ impl Default for EfficiencyConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            compact_requests: true,
+            minimal_unattended: false,
             preserve_task_inputs: true,
             evidence_stall_rounds: 32,
             small_case_guard: true,
@@ -359,6 +365,37 @@ impl Default for EfficiencyConfig {
             cache_pressure_percent: 75,
             history_token_cap: DEFAULT_HISTORY_TOKEN_CAP,
             batch_result_percent: DEFAULT_BATCH_RESULT_PERCENT,
+        }
+    }
+}
+
+/// `[habits]`: optional working habits in the built-in system prompt. Safety, trust, honesty and
+/// core working rules are not optional and have no switch here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HabitsConfig {
+    /// Add a regression test with each bug fix. Off still adds tests when the user asks or the
+    /// project keeps them.
+    pub regression_tests: bool,
+    pub update_docs: bool,
+    /// Also applies to workers that edit files.
+    pub comment_style: bool,
+    pub exhaustive_checks: bool,
+    pub data_checks: bool,
+    /// Attended sessions only; unattended runs never ask for progress updates.
+    pub progress_updates: bool,
+    pub cite_evidence: bool,
+}
+impl Default for HabitsConfig {
+    fn default() -> Self {
+        Self {
+            regression_tests: false,
+            update_docs: true,
+            comment_style: true,
+            exhaustive_checks: true,
+            data_checks: true,
+            progress_updates: true,
+            cite_evidence: true,
         }
     }
 }

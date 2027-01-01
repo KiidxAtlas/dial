@@ -4,6 +4,8 @@
 //! records that contradict it. A second request sees only the user's request, raw records, the
 //! commands that ran and their output, never the first conversation's reasoning. It has no tools
 //! and proves nothing: a reported record goes back to the agent to be run.
+mod recount;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -237,6 +239,9 @@ impl Agent<'_> {
         {
             return None;
         }
+        if self.independently_recounted(revision) {
+            return None;
+        }
         let changed = self.verifiable_changed_files()?;
         let mut paths: Vec<_> =
             super::super::targets::requested_inputs(&self.workspace, &request, &changed)
@@ -261,6 +266,28 @@ impl Agent<'_> {
         paths.dedup();
         paths.truncate(MAX_FILES);
         (!paths.is_empty()).then_some((request, paths))
+    }
+
+    /// Whether a passing check already recomputed the saved result from every named input with
+    /// a reading the rest of the work never used. Reusing a pattern repeats its misreading.
+    fn independently_recounted(&self, revision: crate::agent::verify::evidence::Revision) -> bool {
+        let inputs: Vec<&str> = self
+            .step_checks
+            .requested_inputs
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let outputs = self.evidence_files();
+        let messages = self.session.messages();
+        self.step_checks
+            .shell_check_runs
+            .iter()
+            .filter(|(_, passed, at)| *passed && *at == revision)
+            .any(|(command, _, _)| {
+                recount::reading(command, &inputs, &outputs).is_some_and(|reading| {
+                    recount::unshared(&reading, &other_work(&messages, command), &outputs)
+                })
+            })
     }
 
     /// Everything the review may see, or `None` when none is due.
@@ -410,6 +437,21 @@ fn unusual_lines(lines: &[&str]) -> Vec<usize> {
     rare.into_iter()
         .take(UNUSUAL_RECORDS)
         .map(|(_, line)| line)
+        .collect()
+}
+
+/// Arguments of every recorded call except runs of `command` itself.
+fn other_work(messages: &[Value], command: &str) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|message| message["tool_calls"].as_array())
+        .flatten()
+        .filter_map(|call| call["function"]["arguments"].as_str())
+        .filter(|raw| {
+            serde_json::from_str::<Value>(raw)
+                .map_or(true, |arguments| arguments["command"] != command)
+        })
+        .map(str::to_owned)
         .collect()
 }
 

@@ -9,16 +9,21 @@ fn execution_gap_experiments_have_explicit_defaults_and_validate_bounds() {
             && defaults.eval.parallel_batches
     );
     assert!(!defaults.verification.auto_registered_checks);
+    assert!(!defaults.verification.result_review);
+    assert!(defaults.efficiency.compact_requests);
+    assert!(!defaults.efficiency.minimal_unattended);
     assert!(defaults.efficiency.preserve_task_inputs);
     assert!(!defaults.experimental.adaptive_output_effort);
     assert_eq!(defaults.compaction.argument_projection_tokens, 0);
-    let configured: crate::config::types::Config = toml::from_str("[eval]\nportable_helpers=false\nauto_offer=false\nparallel_batches=false\n[efficiency]\npreserve_task_inputs=false\nevidence_stall_rounds=0\nsmall_case_guard=false\n[verification]\nauto_registered_checks=true\n").unwrap();
+    let configured: crate::config::types::Config = toml::from_str("[eval]\nportable_helpers=false\nauto_offer=false\nparallel_batches=false\n[efficiency]\ncompact_requests=false\npreserve_task_inputs=false\nevidence_stall_rounds=0\nsmall_case_guard=false\n[verification]\nauto_registered_checks=true\nresult_review=true\n").unwrap();
     assert!(
         !configured.eval.portable_helpers
             && !configured.eval.auto_offer
             && !configured.eval.parallel_batches
     );
     assert!(configured.verification.auto_registered_checks);
+    assert!(configured.verification.result_review);
+    assert!(!configured.efficiency.compact_requests);
     assert!(!configured.efficiency.preserve_task_inputs);
     let mut invalid = defaults;
     invalid.efficiency.evidence_stall_rounds = 257;
@@ -29,6 +34,39 @@ fn execution_gap_experiments_have_explicit_defaults_and_validate_bounds() {
 }
 use crate::{config::types::Config, llm::model_config::UiConfig};
 use std::collections::HashSet;
+
+#[test]
+fn working_habits_are_independent_switches_with_documented_defaults() {
+    let defaults = default_table();
+    let paths: Vec<_> = registry()
+        .iter()
+        .filter(|def| def.path.starts_with("habits."))
+        .collect();
+    let stored = defaults["habits"].as_table().unwrap();
+    assert_eq!(paths.len(), stored.len(), "every habit has a setting");
+    for def in paths {
+        assert_eq!((def.tab, def.section), ("Model", "Working habits"));
+        assert!(matches!(def.kind, Kind::Bool), "{}", def.path);
+        let on = def.path != "habits.regression_tests";
+        assert_eq!(
+            def.default_value(),
+            Some(Value::Boolean(on)),
+            "{}",
+            def.path
+        );
+        let key = def.path.strip_prefix("habits.").unwrap();
+        let changed: Config = toml::from_str(&format!("[habits]\n{key}={}", !on)).unwrap();
+        let changed = Table::try_from(changed).unwrap();
+        for (other, value) in changed["habits"].as_table().unwrap() {
+            assert_eq!(
+                value != &stored[other],
+                other == key,
+                "{key} changed {other}"
+            );
+        }
+    }
+    assert!(toml::from_str::<Config>("[habits]\nunknown=true").is_err());
+}
 
 fn default_table() -> Table {
     Table::try_from(Config::default()).expect("default config serializes")

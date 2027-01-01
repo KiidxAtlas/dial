@@ -23,11 +23,13 @@ import { isLegacyFunctionKey, normalizeArrowKey } from "../macKeys";
 import { localFailureAdvice } from '../setupState';
 import Icon from "./Icon.vue";
 import { closeQuestionDraft, questionOwner } from "../questionDrafts";
+import { questionKey, questionPlace } from "../questionPlace";
 import QuestionCard from "./QuestionCard.vue";
 import VoicePanel from "./VoicePanel.vue";
 import ComposerApproval from "./ComposerApproval.vue";
 import ComposerQueue from "./ComposerQueue.vue";
 import ComposerAttachments from "./ComposerAttachments.vue";
+import ChatSetupPrompt from './ChatSetupPrompt.vue';
 import ComposerToolbar from "./ComposerToolbar.vue";
 import { useComposerFiles } from "./useComposerFiles";
 import { useComposerInput } from "./useComposerInput";
@@ -388,6 +390,8 @@ const sendingTo = computed(() => {
 watch(() => draft.value.text, () => { selected.value = 0; slashDismissed.value = false; });
 watch(() => ui.focusComposer, focus);
 onMounted(focus);
+/** Where the conversation shows this question; without one it sits above the message box. */
+const askPlace = computed(() => questionPlace.value?.key === questionKey(props.snap) ? questionPlace.value?.el : undefined);
 </script>
 
 <template>
@@ -396,7 +400,9 @@ onMounted(focus);
       <ComposerApproval :snap="snap" :offline="offline" :has-content="hasContent" @focus-prompt="input?.focus({ preventScroll: true })" />
 
       <!-- A leaving question must not push Stop offscreen when another decision arrives. -->
-      <QuestionCard v-if="snap.question" :key="`${questionOwner(snap)}:${snap.question.id}`" :snap="snap" :question="snap.question" />
+      <Teleport :to="askPlace" :disabled="!askPlace">
+        <QuestionCard v-if="snap.question" :key="`${questionOwner(snap)}:${snap.question.id}`" :snap="snap" :question="snap.question" :inline="!!askPlace" />
+      </Teleport>
       <ComposerQueue :snap="snap" :ready="ready" />
       <Transition name="pop">
         <VoicePanel v-if="voiceActive || snap.voice.companionWake || snap.voice.wakeEnabled"
@@ -404,6 +410,7 @@ onMounted(focus);
           :voice="snap.voice" :turn-running="snap.turnRunning" @edit="editHeard" />
       </Transition>
       <VoiceSetupPrompt :setup="desktopVoiceSetup" />
+      <ChatSetupPrompt :snap="snap" :draft="draft" :key="JSON.stringify([snap.workspace.root, snap.engineId, snap.sessionId])" />
       <section v-if="snap.localLoadFailure && snap.connection.state === 'live'" class="card" aria-label="Model load failed">
         <div class="card-head" role="alert"><Icon name="chip" :size="16" /><strong class="truncate" :title="snap.localLoadFailure.modelId">Couldn’t load {{ snap.localLoadFailure.modelId.split(/[\\/]/).pop() }}</strong></div>
         <p v-if="localFailureAdvice(snap.localLoadFailure.error)">{{ localFailureAdvice(snap.localLoadFailure.error)?.summary }} {{ localFailureAdvice(snap.localLoadFailure.error)?.action }}</p>
@@ -538,7 +545,7 @@ onMounted(focus);
 }
 /* A request right above the prompt box joins it as one panel: no gap, one shared edge, so the
    two read as "answer this, or type instead" and take less height than two floating cards.
-   A question joins it the same way, in its own neutral edge. */
+   A question joins it the same way. */
 .card:is(.approval, .question):has(+ .composer) {
   margin-bottom: calc(-1 * var(--space-sm));
   border-bottom: none;
@@ -555,7 +562,7 @@ onMounted(focus);
   border-top-right-radius: 0;
   box-shadow: var(--shadow-soft);
 }
-.card.approval + .composer .composer-surface {
+.card:is(.approval, .question) + .composer .composer-surface {
   border-color: color-mix(in srgb, var(--warning) 45%, var(--border-strong));
   border-top-color: var(--border);
 }

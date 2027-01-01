@@ -156,10 +156,14 @@ fn paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<String>, Strin
 }
 
 fn optional_paths(ws: &Workspace, root: &Path, args: &Value) -> Result<Vec<String>, String> {
+    let list = args.get("paths").is_some_and(|v| !v.is_null());
+    if list && opt_str(args, "path")?.is_some() {
+        return Err("use either `path` or `paths`, not both".into());
+    }
     if let Some(single) = opt_str(args, "path")? {
         return Ok(vec![one_path(ws, root, single)?]);
     }
-    if args.get("paths").is_some_and(|v| !v.is_null()) {
+    if list {
         return paths(ws, root, args);
     }
     Ok(Vec::new())
@@ -1108,12 +1112,18 @@ fn jj_dispatch(
             if let Some(head) = opt_str(args, "head")? {
                 a.extend(["--to".into(), valid_ref(head)?.to_owned()]);
             }
-            if let Some(path) = opt_str(args, "path")? {
-                a.push(jj_path(ws, root, path)?);
-            }
+            let scopes = optional_paths(ws, root, args)?;
+            a.extend(scopes.iter().map(|path| jj_file(path)));
             jj(a)
         }
         "log" => {
+            for field in ["grep", "author"] {
+                if opt_str(args, field)?.is_some() {
+                    return Err(format!(
+                        "jj log does not accept `{field}` here; omit it, or pass vcs \"git\""
+                    ));
+                }
+            }
             let n = opt_u64(args, "limit")?.unwrap_or(20).clamp(1, 50);
             let mut a = vec!["log".into(), "--limit".into(), n.to_string()];
             if opt_bool(args, "stat")? {
@@ -1122,9 +1132,8 @@ fn jj_dispatch(
             if let Some(rev) = opt_str(args, "rev")? {
                 a.extend(["-r".into(), valid_rev_range(rev)?.to_owned()]);
             }
-            if let Some(path) = opt_str(args, "path")? {
-                a.push(jj_path(ws, root, path)?);
-            }
+            let scopes = optional_paths(ws, root, args)?;
+            a.extend(scopes.iter().map(|path| jj_file(path)));
             jj(a)
         }
         "commit" => {
@@ -1139,11 +1148,8 @@ fn jj_dispatch(
     }
 }
 
-/// A workspace path as a literal jj fileset (`file:"..."`), never a revset or option.
-fn jj_path(ws: &Workspace, root: &Path, input: &str) -> Result<String, String> {
-    Ok(jj_file(&one_path(ws, root, input)?))
-}
-
+/// A path as a literal jj fileset, never a revset or option.
+///
 /// `file:"<path>"` with the path as a jj string literal. jj's literal grammar accepts raw UTF-8
 /// plus the escapes `\" \\ \t \r \n \0 \e \xHH`; Rust's `{:?}` would emit `\u{..}`, which jj rejects.
 fn jj_file(path: &str) -> String {
@@ -1615,6 +1621,13 @@ fn dispatch(
             }
             "commit" => {
                 let message = commit_message(args)?;
+                // Ignoring a scope here would commit staged work the caller meant to leave out.
+                if ["path", "paths"]
+                    .iter()
+                    .any(|field| args.get(*field).is_some_and(|v| !v.is_null()))
+                {
+                    return Err("git commit takes everything staged and does not accept `path` or `paths`; stage the files with add, and unstage anything else first".into());
+                }
                 let mut a = strings(&["commit"]);
                 if bypass_hooks {
                     a.extend(strings(&["--no-verify", "--no-gpg-sign"]));
@@ -1759,7 +1772,7 @@ impl Tool for Git {
                 "vcs": {"type": "string", "enum": ["git", "jj"], "description": "status/diff/log/commit: force git or jj"},
                 "start": {"type": "integer", "minimum": 1, "description": "blame: first line"},
                 "end": {"type": "integer", "minimum": 1, "description": "blame: last line"},
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "status: literal scope list instead of path; add/unstage: workspace paths"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "status/diff/log: scope list instead of path; add/unstage: workspace paths; jj commit: scope"},
                 "path": {"type": "string", "description": "status/diff/log: path filter; blame: file"},
                 "staged": {"type": "boolean", "description": "diff: staged changes"},
                 "stat": {"type": "boolean", "description": "diff/log/stash_show: diffstat summary"},
@@ -1767,8 +1780,8 @@ impl Tool for Git {
                 "base": {"type": "string", "description": "diff: base ref; rev_parse: merge-base A; pr_create: base branch"},
                 "head": {"type": "string", "description": "diff: compare base..head; rev_parse: merge-base B"},
                 "rev": {"type": "string", "description": "show/blame/stash_show/rev_parse: ref; log: ref or a..b"},
-                "grep": {"type": "string", "description": "log: commit message text filter"},
-                "author": {"type": "string", "description": "log: author filter"},
+                "grep": {"type": "string", "description": "log: commit message text filter (git only)"},
+                "author": {"type": "string", "description": "log: author filter (git only)"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "log/reflog/stash_list/tags: max entries (default 20)"},
                 "message": {"type": "string", "description": "commit: message"},
                 "all": {"type": "boolean", "description": "commit: include tracked changes"},
@@ -1777,7 +1790,7 @@ impl Tool for Git {
                 "remote": {"type": "string", "description": "push: remote (default origin)"},
                 "branch": {"type": "string", "description": "push: branch (default HEAD)"},
                 "title": {"type": "string", "description": "pr_create: title"},
-                "body": {"type": "string", "description": "pr_create: description"},
+                "body": {"type": "string", "description": "pr_create: description (required)"},
                 "draft": {"type": "boolean", "description": "pr_create: open as draft"},
                 "number": {"type": "integer", "minimum": 1, "description": "pr_view/pr_checks/issue_view: number"}
             }),
@@ -1841,7 +1854,7 @@ const GIT_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
             "vcs",
             "cwd",
         ],
-        note: "head requires base",
+        note: "path or paths, not both; head requires base and excludes staged",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "log",
@@ -1849,7 +1862,7 @@ const GIT_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
         optional: &[
             "limit", "stat", "grep", "author", "rev", "path", "paths", "vcs", "cwd",
         ],
-        note: "",
+        note: "path or paths, not both; grep and author are git only",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "reflog",
@@ -1920,8 +1933,8 @@ const GIT_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
     crate::tools::surface::action_contract::ActionContract {
         action: "commit",
         required: &["message"],
-        optional: &["all", "vcs", "cwd"],
-        note: "",
+        optional: &["all", "paths", "vcs", "cwd"],
+        note: "paths is jj only; git commits what is staged",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "branch_create",
@@ -1943,20 +1956,20 @@ const GIT_CONTRACTS: &[crate::tools::surface::action_contract::ActionContract] =
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "pr_create",
-        required: &["title"],
-        optional: &["body", "base", "draft", "cwd"],
+        required: &["title", "body"],
+        optional: &["base", "draft", "cwd"],
         note: "",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "pr_view",
-        required: &[],
-        optional: &["number", "cwd"],
+        required: &["number"],
+        optional: &["cwd"],
         note: "",
     },
     crate::tools::surface::action_contract::ActionContract {
         action: "pr_checks",
-        required: &[],
-        optional: &["number", "cwd"],
+        required: &["number"],
+        optional: &["cwd"],
         note: "",
     },
     crate::tools::surface::action_contract::ActionContract {

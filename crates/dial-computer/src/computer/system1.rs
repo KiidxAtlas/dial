@@ -225,6 +225,7 @@ impl System1Executor for DesktopSessionExecutor {
                         max_depth: Some(6),
                         max_nodes: Some(250),
                         all: Some(false),
+                        annotate: None,
                     }),
                 )
                 .ok(),

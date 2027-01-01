@@ -216,9 +216,10 @@ pub(in crate::tools) fn plan(
         }
         // Preserve source so write_plan knows not to strip display-like bytes from artifacts.
         let mut planned = super::files::write_plan(ws, &resolved)?;
-        let change = planned
+        let mut change = planned
             .pop()
             .ok_or("write planner produced no destination")?;
+        change.exact = exact_sha256.is_some();
         policies.push(Policy {
             path,
             idempotent: entry["idempotent"] == true,
@@ -338,11 +339,11 @@ pub(in crate::tools) fn schema(description: &str) -> Value {
     let mut properties = json!({
         "path":{"type":"string","description":"Workspace path (or ssh://host/path for remote UTF-8 writes); creates parent directories."},
         "content":{"type":"string","description":"Full file text (or base64 string with encoding=base64)."},
-        "source":{"type":"object","description":"Exact bytes from an immutable artifact:// URI; replaces content.","properties":{
+        "source":{"type":"object","description":"Exact bytes from an immutable artifact:// URI; pass either source or content.","properties":{
             "artifact":{"type":"string","description":"Immutable artifact://SHA256 reference."},
             "sha256":{"type":"string","minLength":64,"maxLength":64,"description":"Expected 64-hex SHA-256 matching the artifact."}},"required":["artifact","sha256"],"additionalProperties":false},
-        "if_absent":{"type":"boolean","description":"Require missing destination, even on retries."},
-        "expected_sha256":{"type":"string","minLength":64,"maxLength":64,"description":"Require this existing revision; still read first."},
+        "if_absent":{"type":"boolean","description":"Require missing destination, even on retries; not with expected_sha256."},
+        "expected_sha256":{"type":"string","minLength":64,"maxLength":64,"description":"Require this existing revision; still read first; not with if_absent or encoding."},
         "idempotent":{"type":"boolean","description":"Witnessed equal bytes succeed unchanged; no progress credit."},
         "executable":{"type":"boolean","description":"Mark file executable (chmod +x on Unix)."}
     });
@@ -353,7 +354,7 @@ pub(in crate::tools) fn schema(description: &str) -> Value {
     let entry = json!({"type":"object","properties":entry_properties,"required":["path"],"additionalProperties":false});
     properties["files"] = json!({"type":"array","minItems":1,"maxItems":MAX_FILES,"items":entry,
         "description":"Local UTF-8 batch instead of path/content/source. Rollback transaction, not crash-atomic; no binary/SSH batches."});
-    properties["encoding"] = json!({"type":"string","enum":["base64"],"description":"Single NEW binary file: base64 content or raw artifact source; parent must exist."});
+    properties["encoding"] = json!({"type":"string","enum":["base64"],"description":"Single NEW binary file: base64 content or raw artifact source; parent must exist. Not with verify, acceptance, allow_syntax_errors, expected_sha256 or idempotent."});
     properties["action"] = json!({"type":"string","enum":["create","write","overwrite"],"description":"Optional no-op action alias; write creates or overwrites by default."});
     properties["receipt"] = json!({"type":"boolean","description":"Compact text receipt; structured data always returned."});
     properties["allow_syntax_errors"] =

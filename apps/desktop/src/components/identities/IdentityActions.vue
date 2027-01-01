@@ -246,7 +246,7 @@ defineExpose({
         </label>
         <p v-if="actionError" class="action-error" role="alert">{{ actionError }}</p>
         <footer class="expand-actions">
-          <button v-if="actionDraft.id" type="button" class="btn btn-secondary action-remove" :disabled="actionBusy" @click="removeAction(actionDraft.id)">Remove action</button>
+          <button v-if="actionDraft.id" type="button" class="btn btn-danger action-remove" :disabled="actionBusy" @click="removeAction(actionDraft.id)">Remove action</button>
           <button type="button" class="btn btn-secondary" :disabled="actionBusy" @click="cancelAction">Cancel</button>
           <button type="submit" class="btn btn-primary" :disabled="actionBusy || !actionFields">{{ actionBusy ? "Saving…" : "Save action" }}</button>
         </footer>

@@ -71,7 +71,7 @@ function backspace() {
   cursor: text;
 }
 .chips:focus-within {
-  border-color: var(--accent);
+  border-color: var(--focus-border);
 }
 .chip {
   display: inline-flex;

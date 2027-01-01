@@ -9,6 +9,7 @@ fn clamps_max_results_to_the_api_range() {
         limit: 50,
         recency: None,
         today: 19_723,
+        intent: None,
         filter: &filter,
     };
     let request = build(&query, "k");

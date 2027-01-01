@@ -7,7 +7,9 @@ import ChatApp from "./ChatApp.vue";
 import TranscriptMedia from './TranscriptMedia.vue';
 import { viewAttachment, viewImage } from "../imageViewer";
 import { trackOverflow, trackReadableOverflow } from "../scrollFade";
-const props = defineProps<{ html: string; workspaceRoot: string; cardScope?: string; nested?: boolean }>();
+import { citedSource, type AnswerSources } from '../answerSources';
+import SourcePreview from './SourcePreview.vue';
+const props = defineProps<{ html: string; workspaceRoot: string; cardScope?: string; nested?: boolean; sources?: AnswerSources }>();
 const appContext = getCurrentInstance()?.appContext ?? null;
 const prose = ref<HTMLDivElement | null>(null);
 
@@ -98,7 +100,7 @@ watch(displayed, () => {
 // Preserve in-flight reads while a reply streams, but drop images removed from the message.
 let cacheRoot = "";
 let previews = new Map<string, Promise<ImageFile>>();
-watch([displayed, prose, () => props.workspaceRoot], ([html, el, root], [, oldEl, oldRoot], cleanup) => {
+watch([displayed, prose, () => props.workspaceRoot, () => props.sources], ([html, el, root, sources], [, oldEl, oldRoot], cleanup) => {
   if (!el) return;
   const sameSurface = root === oldRoot && el === oldEl;
   if (!sameSurface) positions.clear();
@@ -128,6 +130,15 @@ watch([displayed, prose, () => props.workspaceRoot], ([html, el, root], [, oldEl
     view.appContext = appContext;
     render(view, target);
     mounts.push(target);
+  }
+  if (sources) {
+    for (const link of el.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+      const source = citedSource(sources, link.href);
+      if (!source) continue;
+      const target = document.createElement('span');
+      link.after(target);
+      mount(h(SourcePreview, { source, link }), target);
+    }
   }
   let cardIndex = 0;
   for (const details of props.nested ? [] : el.querySelectorAll<HTMLDetailsElement>('.reply-app > details')) {

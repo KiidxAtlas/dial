@@ -279,6 +279,7 @@ export const RPC_EVENTS = [
   "cached_usage",
   "context_usage",
   "efficiency",
+  "result_review",
   "model_progress",
   "state_node",
   "state_delta",

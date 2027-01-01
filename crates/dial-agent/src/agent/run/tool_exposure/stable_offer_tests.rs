@@ -190,8 +190,8 @@ fn lean_local_offers_the_edit_loop_without_loading_specialists() {
                 .any(|(name, _)| name == "git")
         );
         let prompt = format!("{:?}", agent.system_messages());
-        assert!(prompt.contains("Ordinary edits need no plan. Update callers and docs."));
-        assert!(prompt.contains("Test settled changes, not after each edit"));
+        assert!(prompt.contains("Cover every stated requirement and update callers and docs."));
+        assert!(prompt.contains("Once settled, run one short check"));
     });
 }
 
@@ -504,17 +504,19 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
         let offered = agent.offered();
         let discoverable = agent.discoverable_tools(&offered);
         for deferred in [
-            "bg", "todo", "verify", "finish", "task", "message", "find", "glob",
+            "bg", "todo", "verify", "finish", "task", "message", "find", "glob", "grep",
         ] {
             assert!(!offered.iter().any(|name| name == deferred), "{offered:?}");
         }
-        for loadable in ["bg", "todo", "verify", "finish", "task", "find", "glob"] {
+        for loadable in [
+            "bg", "todo", "verify", "finish", "task", "find", "glob", "grep",
+        ] {
             assert!(
                 discoverable.iter().any(|(name, _)| name == loadable),
                 "{loadable}: {discoverable:?}"
             );
         }
-        for core in ["read", "edit", "write", "bash", "grep", "tool_search"] {
+        for core in ["read", "edit", "write", "bash", "tool_search"] {
             assert!(offered.iter().any(|name| name == core), "{offered:?}");
         }
         assert!(agent.bg_loadable());
@@ -531,38 +533,41 @@ fn unattended_hosted_runs_defer_session_helpers_but_keep_them_loadable() {
 
 #[test]
 fn efficient_unattended_offer_only_shortens_file_help() {
-    with_agent(&format!("{HOSTED}\n[efficiency]\nenabled=true"), |agent| {
-        agent.modes.launch.unattended = true;
-        let names = agent.offered();
-        let mut normal = agent.full_schemas(&names).unwrap();
-        bare_schemas_for(
-            &mut normal,
-            agent.config,
-            &agent.ext,
-            true,
-            Some(&agent.enabled_tools),
-        );
-        let mut lean = agent.schemas(&names).unwrap();
-        for offer in [&mut normal, &mut lean] {
-            crate::agent::run::public_tools::project(offer);
-        }
-        let saved =
-            serde_json::to_vec(&normal).unwrap().len() - serde_json::to_vec(&lean).unwrap().len();
-        eprintln!("saved {saved} bytes");
-        assert!(saved > 400);
-        let edit_desc = lean
-            .iter()
-            .find(|s| s["function"]["name"] == "edit")
-            .and_then(|s| s["function"]["description"].as_str())
-            .unwrap();
-        assert!(edit_desc.contains("[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;"));
-        for schema in normal.iter_mut().chain(&mut lean) {
-            if matches!(schema["function"]["name"].as_str(), Some("read" | "edit")) {
-                schema["function"]["description"] = Value::Null;
+    with_agent(
+        &format!("{HOSTED}\n[efficiency]\nenabled=true\ncompact_requests=false"),
+        |agent| {
+            agent.modes.launch.unattended = true;
+            let names = agent.offered();
+            let mut normal = agent.full_schemas(&names).unwrap();
+            bare_schemas_for(
+                &mut normal,
+                agent.config,
+                &agent.ext,
+                true,
+                Some(&agent.enabled_tools),
+            );
+            let mut lean = agent.schemas(&names).unwrap();
+            for offer in [&mut normal, &mut lean] {
+                crate::agent::run::public_tools::project(offer);
             }
-        }
-        assert_eq!(normal, lean);
-    });
+            let saved = serde_json::to_vec(&normal).unwrap().len()
+                - serde_json::to_vec(&lean).unwrap().len();
+            eprintln!("saved {saved} bytes");
+            assert!(saved > 400);
+            let edit_desc = lean
+                .iter()
+                .find(|s| s["function"]["name"] == "edit")
+                .and_then(|s| s["function"]["description"].as_str())
+                .unwrap();
+            assert!(edit_desc.contains("[src/main.rs#3FA9]\nPUT 4.=4:\n+    let total = a + b;"));
+            for schema in normal.iter_mut().chain(&mut lean) {
+                if matches!(schema["function"]["name"].as_str(), Some("read" | "edit")) {
+                    schema["function"]["description"] = Value::Null;
+                }
+            }
+            assert_eq!(normal, lean);
+        },
+    );
 }
 
 #[test]
@@ -961,59 +966,62 @@ fn tool_search_load_is_an_additive_contract_property() {
 
 #[test]
 fn core_tools_keep_short_parameter_descriptions_and_specialists_stay_bare() {
-    with_agent(HOSTED, |agent| {
-        let schemas = agent
-            .schemas(&[
-                "bash".into(),
-                "grep".into(),
-                "bg".into(),
-                "write".into(),
-                "git".into(),
-            ])
-            .unwrap();
-        let property = |tool: usize, name: &str| {
-            schemas[tool]["function"]["parameters"]["properties"][name]["description"]
-                .as_str()
-                .map(str::to_owned)
-        };
-        assert_eq!(property(0, "timeout"), None);
-        assert!(
-            agent
-                .parameter_help("bash")
-                .is_some_and(|help| help.contains("Seconds before kill (default 300)"))
-        );
-        assert_eq!(
-            property(1, "limit").as_deref(),
-            Some("Most matching lines (default 400; otherwise at most 20 per file)")
-        );
-        assert!(property(2, "lifetime").is_some());
-        for schema in schemas.iter().take(3) {
-            for (name, value) in schema["function"]["parameters"]["properties"]
-                .as_object()
-                .unwrap()
-            {
-                if let Some(text) = value["description"].as_str() {
-                    assert!(text.split_whitespace().count() <= 15, "{name}: {text}");
+    with_agent(
+        &format!("{HOSTED}\n[efficiency]\ncompact_requests=false"),
+        |agent| {
+            let schemas = agent
+                .schemas(&[
+                    "bash".into(),
+                    "grep".into(),
+                    "bg".into(),
+                    "write".into(),
+                    "git".into(),
+                ])
+                .unwrap();
+            let property = |tool: usize, name: &str| {
+                schemas[tool]["function"]["parameters"]["properties"][name]["description"]
+                    .as_str()
+                    .map(str::to_owned)
+            };
+            assert_eq!(property(0, "timeout"), None);
+            assert!(
+                agent
+                    .parameter_help("bash")
+                    .is_some_and(|help| help.contains("Seconds before kill (default 300)"))
+            );
+            assert_eq!(
+                property(1, "limit").as_deref(),
+                Some("Most matching lines (default 400; otherwise at most 20 per file)")
+            );
+            assert!(property(2, "lifetime").is_some());
+            for schema in schemas.iter().take(3) {
+                for (name, value) in schema["function"]["parameters"]["properties"]
+                    .as_object()
+                    .unwrap()
+                {
+                    if let Some(text) = value["description"].as_str() {
+                        assert!(text.split_whitespace().count() <= 15, "{name}: {text}");
+                    }
+                    // Nested explanations stay out of the offer.
+                    assert!(value["properties"].as_object().is_none_or(|nested| {
+                        nested
+                            .values()
+                            .all(|child| child.get("description").is_none())
+                    }));
                 }
-                // Nested explanations stay out of the offer.
-                assert!(value["properties"].as_object().is_none_or(|nested| {
-                    nested
-                        .values()
-                        .all(|child| child.get("description").is_none())
-                }));
             }
-        }
-        // Option compatibility rules survive compaction, so a first call can get them right.
-        let persist = property(2, "persist").unwrap();
-        for rule in ["pass true on every call", "no pty/stdin/ready"] {
-            assert!(persist.contains(rule), "{persist}");
-        }
-        let ready = property(2, "ready").unwrap();
-        for rule in ["log regex", "host needs port", "both must hold"] {
-            assert!(ready.contains(rule), "{ready}");
-        }
-        assert!(property(4, "action").is_none());
-    });
+            // Option compatibility rules survive compaction, so a first call can get them right.
+            let persist = property(2, "persist").unwrap();
+            for rule in ["pass true on every call", "no pty/stdin/ready"] {
+                assert!(persist.contains(rule), "{persist}");
+            }
+            let ready = property(2, "ready").unwrap();
+            for rule in ["log regex", "host needs port", "both must hold"] {
+                assert!(ready.contains(rule), "{ready}");
+            }
+            assert!(property(4, "action").is_none());
+        },
+    );
 }
 
 #[test]
@@ -1035,12 +1043,17 @@ fn stable_offer_surfaces_loadable_tools_without_churning_the_prefix_on_load() {
         let before = agent.system_messages();
         let prompt = serde_json::to_string(&before).unwrap();
         assert!(prompt.contains("Loadable tools (not in schema)"));
+        let line = prompt.split("Names: ").nth(1).unwrap();
+        let names = super::default_offer_tests::listed_names(line.split("\\n").next().unwrap());
         for specialist in [
             "git.native",
             "code_intel.language_server",
             "edit.structural",
         ] {
-            assert!(prompt.contains(specialist), "missing loadable {specialist}");
+            assert!(
+                names.iter().any(|name| name == specialist),
+                "missing loadable {specialist}: {names:?}"
+            );
         }
         let loaded = load_tools(agent, json!({"names":["lsp"]}));
         assert!(!loaded.is_error, "loading lsp failed");

@@ -229,6 +229,9 @@ pub struct Workspace {
     )>,
     /// Deferred tools loadable via `tool_search`, so `Hint` mode can point at them without blocking.
     bash_interceptor_loadable: Vec<String>,
+    /// Count of ignored offered-lookup (`read`/`grep`/`glob`) hints in this session; after two
+    /// hints, further pure lookup duplicates escalate to `Block`.
+    bash_lookup_hints: Arc<std::sync::atomic::AtomicUsize>,
     /// User SSH settings (`Config.ssh`) applied to `ssh://` reads and writes this session.
     ssh: crate::config::tools::ssh::SshConfig,
     /// Connection targets for `ssh://` hosts, keyed by name (see [`Workspace::with_ssh_hosts`]).
@@ -302,6 +305,7 @@ impl Workspace {
             edit_settings: EditSettings::default(),
             bash_interceptor: None,
             bash_interceptor_loadable: Vec::new(),
+            bash_lookup_hints: Arc::default(),
             ssh: crate::config::tools::ssh::SshConfig::default(),
             ssh_hosts: Arc::default(),
             host_uris: None,
@@ -628,6 +632,7 @@ impl Workspace {
         available_tools: Vec<String>,
     ) -> Self {
         self.bash_interceptor = Some((config, available_tools));
+        self.bash_lookup_hints = Arc::default();
         self
     }
     pub fn bash_interceptor(
@@ -645,6 +650,14 @@ impl Workspace {
     }
     pub fn bash_interceptor_loadable(&self) -> &[String] {
         &self.bash_interceptor_loadable
+    }
+    pub(crate) fn bash_lookup_hints(&self) -> usize {
+        self.bash_lookup_hints
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub(crate) fn record_bash_lookup_hint(&self) {
+        self.bash_lookup_hints
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     /// Applies the user's SSH settings (`Config.ssh`) to `ssh://` reads and writes.
     pub fn with_ssh_config(mut self, ssh: crate::config::tools::ssh::SshConfig) -> Self {
@@ -914,6 +927,14 @@ impl Workspace {
     /// is cooperative between filesystem calls (slow filesystems can exceed it).
     /// Missing/unreadable versions are deduplicated by error kind until recovery or reread.
     pub fn changed_observations(&self) -> Vec<String> {
+        self.changed_observations_with_context()
+            .into_iter()
+            .map(|change| change.path)
+            .collect()
+    }
+
+    /// Same one-shot poll as `changed_observations`, retaining advisory Eval intent.
+    pub fn changed_observations_with_context(&self) -> Vec<hashline::ChangedObservation> {
         edit::hashline::changed_observations(self)
     }
 
@@ -1644,7 +1665,7 @@ Example:
 PUT 4.=4:
 +    let total = a + b;
 Returns fresh header and changes. Unchanged rows stay usable, so don't reread them. On conflict, reuse the complete rows in the error, read only what is missing and retry with the current header.
-Also accepts {path,old_string,new_string,replace_all?,expected_sha256?} or *** Begin Patch."#;
+Also accepts {path,old_string,new_string,replace_all?} (expected_sha256 only with replace_all=true) or *** Begin Patch."#;
 
 fn schema(name: &str, mode: EditMode) -> Option<Value> {
     let hashline = mode == EditMode::Hashline;
@@ -1661,12 +1682,12 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 json!({
                     "path": {"type": "string", "description": "Workspace path with an optional selector. Also: `ssh://host/path` and `http(s)://` URLs (approval required; archives take `:member`), `pr://N[/diff]` and `issue://N` (GitHub via gh), `conflict://` (unmerged paths) or `conflict://PATH` (merge hunks with edit anchors), `artifact://H` retained output (line ranges, `:info` retention, `:annotations` human feedback, `:bytes=O+N` exact base64 bytes), `sys://` live host state."},
                     "offset": {"type": "integer", "minimum": 1, "description": "1-based line to start at (default 1); not together with a path selector."},
-                    "limit": {"type": "integer", "minimum": 1, "description": "Maximum number of lines (default 2000)."},
+                    "limit": {"type": "integer", "minimum": 1, "description": "Maximum number of lines (default 2000); not with :outline, :bytes or artifact selectors."},
                     "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "Several targets, each with its own selector, read in one call; use instead of path."},
-                    "format": {"type":"string","enum":["text","base64"],"description":"Lossless local data, at most 1 MiB, in data.content; text output is a receipt. No selectors."},
+                    "format": {"type":"string","enum":["text","base64"],"description":"Lossless local data, at most 1 MiB, in data.content; no selectors or paths. Text output is a receipt."},
                     "retain": {"type":"boolean","description":"With format: preserve exact source bytes as an artifact before recovery operations."},
                     "fetch": {"type":"boolean","description":"Single HTTP(S): discovery (default); false for direct like paths. Page with offset/limit; fresh refetches."},
-                    "raw": {"type":"boolean","description":"Web fetch only: unconverted body. Local text: `:raw`."},
+                    "raw": {"type":"boolean","description":"Unconverted web body or unnumbered local text."},
                     "max_chars": {"type":"integer","minimum":1,"maximum":100000,"description":"With fetch: character cap (default 20000)."},
                     "budget": {"type":"integer","minimum":1024,"maximum":49152,"description":"Smaller output byte cap."},
                     "fresh": {"type":"boolean","description":"Resend rows already visible."},
@@ -1717,7 +1738,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 "ignore_case": {"type": "boolean", "description": "Case-insensitive (default false)."},
                 "context": {"type": "integer", "minimum": 0, "description": "Lines before and after each match (default: 2 when at most 8 lines match, otherwise 0; max 10)."},
                 "preview": {"type": "boolean", "description": "Bounded enclosing-source previews for first matching code files (default false)."},
-                "focus_line": {"type": "integer", "minimum": 1, "description": "Editable excerpt for this matching line on the page; set path to one local code file."},
+                "focus_line": {"type": "integer", "minimum": 1, "description": "Editable excerpt for this matching line; needs one local code file, lines output, no preview/invert/multiline."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Most matching lines (default 400; otherwise at most 20 per file)."},
                 "output": {"type": "string", "enum": ["lines", "files", "count"], "description": "lines (default); files lists matching files with counts; count gives totals."},
                 "multiline": {"type": "boolean", "description": "Match across lines (automatic when pattern has \\n); use (?s) for dotall."},
@@ -1748,7 +1769,7 @@ fn schema(name: &str, mode: EditMode) -> Option<Value> {
                 }},
                 "cwd": {"type": "string", "description": "Directory relative to workspace root or absolute in an added root; defaults to root."},
                 "session": {"type":"string", "description":"Embedded only: share cwd and exports by session name."},
-                "pty": {"type": "boolean", "description": "Start a terminal job; not with session, timeout, idle_timeout, check, expected_exit_codes, output or trace."},
+                "pty": {"type": "boolean", "description": "Start a terminal job; not with session, timeout, idle_timeout, check, check_paths, expected_exit_codes, output or trace."},
                 "timeout": {"type": "integer", "minimum": 1, "description": "Seconds before kill (default 300). A command still running at the automatic handoff (60s in interactive sessions) moves to `jobs` and is not killed."},
                 "idle_timeout": {"type": "integer", "minimum": 1, "description": "Kill after N quiet seconds (must be <= timeout); not with background, pty or session."},
                 "background": {"type": "boolean", "description": "Start a managed job immediately."},
@@ -1859,16 +1880,13 @@ fn read_streaming(
                 ),
             };
         }
-        if args.get("raw").is_some_and(|v| !v.is_null())
-            || args.get("max_chars").is_some_and(|v| !v.is_null())
+        if present(args, "max_chars")
+            || (present(args, "raw") && !fs::files::local_raw_compatible(ws, args))
         {
-            // Never append a selector here: a literal filename ending in `:raw` can
-            // resolve to a different file than the one authorized by the controller.
             let mut output = ToolOutput::err(
-                "raw and max_chars are web fetch options only. Omit both for ordinary reads. \
-                 For local files, use the plain path to auto-detect the format, `path:bytes=0+512` \
-                 for hex, or format=base64 with a literal path for exact bytes in data.content \
-                 (1 MiB max). For text only, use `path:raw` for unnumbered lines and limit for line count.",
+                "max_chars requires web fetch. Outside web fetch, raw is only for local \
+                 text files. Omit both for ordinary reads; use `path:bytes=0+512` for hex or \
+                 format=base64 with a literal path for exact bytes in data.content (1 MiB max).",
             );
             output.data = Some(json!({"error_kind":"read_fetch_required"}));
             return output;
@@ -1886,7 +1904,12 @@ fn read_streaming(
             Ok(budget) => budget,
             Err(error) => return ToolOutput::err(error),
         };
-        fs::files::read_output(ws, args, cancel, budget).unwrap_or_else(ToolOutput::err)
+        let compact = context.is_some_and(|ctx| {
+            let efficiency = &ctx.config.efficiency;
+            efficiency.enabled && efficiency.compact_requests
+        });
+        let page = compact.then_some(fs::files::COMPACT_TEXT_PAGE);
+        fs::files::read_output(ws, args, cancel, budget, page).unwrap_or_else(ToolOutput::err)
     })
 }
 
@@ -2211,6 +2234,18 @@ fn dispatch(
         return Err("tool arguments must be a JSON object".to_string());
     }
     match name {
+        // Direct HTTP reads use the workspace network path without discovery context.
+        "read"
+            if (present(args, "raw") || present(args, "max_chars"))
+                && !args["path"].as_str().is_some_and(net::web::is_url) =>
+        {
+            Ok(read_tool_streaming(
+                ws,
+                args,
+                &std::sync::atomic::AtomicBool::new(false),
+                fs::select::MAX_READ_OUTPUT,
+            ))
+        }
         "read" if args.get("format").is_some_and(|v| !v.is_null()) => fs::data_io::read(ws, args),
         "read" => match fs::media::read(ws, args, &std::sync::atomic::AtomicBool::new(false), None)
         {
@@ -2220,6 +2255,7 @@ fn dispatch(
                 args,
                 &std::sync::atomic::AtomicBool::new(false),
                 fs::files::read_budget(args, fs::select::MAX_READ_OUTPUT)?,
+                None,
             ),
         },
         "write" => {

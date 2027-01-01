@@ -72,15 +72,22 @@ pub(in crate::agent) fn advise_command(
     }
 }
 
-/// Give the model short file handles in place of the paths in a successful result. Returns
-/// whether the message now carries a separate model view.
+/// Give the model a shorter view of a successful file result: no source digests and, with
+/// `handles`, short references in place of paths. Returns whether the message now carries a
+/// separate model view.
 pub(in crate::agent) fn label_files(
     workspace: &Workspace,
     call: &ToolCall,
     message: &mut Value,
+    handles: bool,
 ) -> bool {
+    use crate::agent::window::file_handles;
     let content = message["content"].as_str().unwrap_or("");
-    let model = crate::agent::window::file_handles::model_result(workspace, call, content);
+    let model = if handles {
+        file_handles::model_result(workspace, call, content)
+    } else {
+        file_handles::model_result_without_handles(workspace, call, content)
+    };
     let labeled = message["content"].as_str() != Some(model.as_str());
     if labeled {
         message["dial_model_content"] = json!(model);
@@ -128,11 +135,8 @@ impl Presentation {
             None => (None, None),
         };
         let retained = artifact.is_some();
-        let failed_or_incomplete = output.is_error
-            || (call.name == "bash"
-                && output
-                    .process_outcome()
-                    .is_some_and(|p| p.exit_code != Some(0) || !p.output_complete));
+        let failed_or_incomplete =
+            output.is_error || (call.name == "bash" && !efficiency::successful_command(output));
         let limit = budget.limit(
             call,
             output,
@@ -188,9 +192,7 @@ impl Presentation {
 
     /// Link the complete result when the body does not already, or say it was not retained.
     pub(in crate::agent) fn link_evidence(&mut self) {
-        if let Some(uri) = &self.artifact
-            && !self.body.contains("[Complete tool evidence:")
-        {
+        if let Some(uri) = &self.artifact {
             efficiency::evidence_link(&mut self.body, uri, self.dropped);
         }
         if let Some(notice) = self.retain_notice.take() {
@@ -333,17 +335,33 @@ fn read_source(output: &ToolOutput) -> Option<Value> {
         .then(|| json!({"path":path,"sha":sha}))
 }
 
-/// Every image a `read` reported viewing, or every file `image_gen` just wrote, for a vision
-/// model. `authorized` resolves references the caller may attach from outside the workspace.
-pub(in crate::agent) fn attached_images(
+/// Reference an image by the workspace root that holds it: the primary root, an added root or a
+/// read-only root. The recorded root lets the reference be verified again later.
+pub(in crate::agent) fn workspace_image(workspace: &Workspace, path: &str) -> Result<Value> {
+    let absolute = workspace.resolve_read(path).map_err(anyhow::Error::msg)?;
+    let (root, relative) = workspace
+        .roots()
+        .chain(workspace.read_only_roots().iter().map(PathBuf::as_path))
+        .filter_map(|root| Some((root, absolute.strip_prefix(root).ok()?)))
+        .max_by_key(|(root, _)| root.components().count())
+        .context("image resolves outside the workspace")?;
+    llm::images::attachment(root, relative)
+}
+
+/// Attach to `message` every image a `read` reported viewing, or every file `image_gen` just
+/// wrote, for a vision model. `authorized` resolves references the caller may attach from outside
+/// the workspace. A failure is added to the message too, because the receipt in the tool's text
+/// already promised the image to the model.
+pub(in crate::agent) fn attach_images(
     workspace: &Workspace,
     call: &ToolCall,
     output: &ToolOutput,
+    message: &mut Value,
     authorized: impl Fn(&Path) -> Option<Value>,
     mut notice: impl FnMut(&str),
-) -> Option<Value> {
+) {
     if output.is_error {
-        return None;
+        return;
     }
     let paths: Vec<PathBuf> = match call.name.as_str() {
         "read" => llm::images::read_receipt_images(&call.arguments, &output.text)
@@ -353,28 +371,32 @@ pub(in crate::agent) fn attached_images(
         crate::tools::net::image_gen::TOOL => {
             written_images(workspace, output, call.arguments["output"].as_str())
         }
-        _ => return None,
+        _ => return,
     };
     let mut attached = Vec::new();
     for path in paths.iter().filter(|path| llm::images::is_image(path)) {
         let attachment = match authorized(path) {
             Some(image) => Ok(image),
-            None => workspace
-                .resolve(path.to_string_lossy().as_ref())
-                .map_err(anyhow::Error::msg)
-                .and_then(|absolute| {
-                    let relative = absolute
-                        .strip_prefix(workspace.root())
-                        .context("image resolves outside the project")?;
-                    llm::images::attachment(workspace.root(), relative)
-                }),
+            None => workspace_image(workspace, path.to_string_lossy().as_ref()),
         };
         match attachment {
             Ok(image) => attached.push(image),
-            Err(error) => notice(&format!("Image attachment unavailable: {error:#}")),
+            Err(error) => {
+                let lost = format!(
+                    "Image attachment unavailable: {}: {error:#}",
+                    path.display()
+                );
+                notice(&lost);
+                if let Some(body) = message["content"].as_str() {
+                    message["content"] =
+                        json!(format!("{body}\n[{lost}. You have not seen this image.]"));
+                }
+            }
         }
     }
-    (!attached.is_empty()).then(|| json!(attached))
+    if !attached.is_empty() {
+        message["dial_images"] = json!(attached);
+    }
 }
 
 /// Workspace-relative files `image_gen` reported writing, in order; `requested` when the output

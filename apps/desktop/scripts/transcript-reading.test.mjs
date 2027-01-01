@@ -4,6 +4,40 @@ import { browserName, preview as openPreview } from './transcript-preview.mjs';
 
 const preview = t => openPreview(t, { viewport: { width: 460, height: 740 } });
 
+test(`${browserName}: selection research appends only the chosen code to an editable draft`, async t => {
+  const page = await preview(t);
+  await page.evaluate(() => window.__preview.patch({ turnRunning: false, entriesFrom: 0, entriesTail: [
+    { kind: 'user', text: 'Private question', images: 0 },
+    { kind: 'assistant', text: 'Private context\n\n```\nconst answer = 42;\n```', reasoning: '', streaming: false },
+  ] }));
+  const draft = page.locator('.composer textarea');
+  await draft.fill('Keep this');
+  await page.locator('.scroller').focus();
+  const code = page.locator('.k-assistant code');
+  await code.waitFor();
+  // Allow the initial jump to live to settle; scrolling dismisses the toolbar.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await code.evaluate(el => {
+    getSelection().selectAllChildren(el);
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  });
+  const actions = page.getByRole('group', { name: 'Selection actions' });
+  await actions.waitFor();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  assert.ok(await actions.getByRole('button', { name: 'Explore' }).evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await actions.waitFor({ state: 'hidden' });
+  assert.ok(await draft.evaluate(el => el === document.activeElement));
+  const text = await draft.inputValue();
+  assert.match(text, /^Keep this\n\n> const answer = 42;\n\n.+/);
+  assert.doesNotMatch(text, /Private question|Private context/);
+});
+
 test(`${browserName}: selecting the live reply survives streaming, completion and history rollover`, async t => {
   const page = await preview(t);
   await page.evaluate(() => window.__preview.patch({ turnRunning: true, entriesFrom: 0, entriesTail: [
@@ -33,11 +67,11 @@ test(`${browserName}: selecting the live reply survives streaming, completion an
   }));
   const jump = view.getByRole('button', { name: 'Jump to the latest message' });
   await jump.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
-  // One round button, centred above the composer that floats over the transcript.
+  // One button, centred above the composer that floats over the transcript.
   assert.ok(await jump.evaluate(el => {
     const button = el.getBoundingClientRect();
     const column = document.querySelector('.transcript').getBoundingClientRect();
-    return el.parentElement.children.length === 1 && button.width === button.height
+    return el.parentElement.children.length === 1
       && Math.abs((button.left + button.right) - (column.left + column.right)) <= 2;
   }));
   assert.ok(await jump.evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('.composer').getBoundingClientRect().top));
@@ -56,6 +90,62 @@ test(`${browserName}: selecting the live reply survives streaming, completion an
   await line.locator('strong').waitFor();
   await view.getByRole('button', { name: 'Jump to the latest message' }).click();
   await view.getByText('Later 99', { exact: true }).waitFor();
+});
+
+test(`${browserName}: selected text stays put when the chat grows and then the turn ends`, async t => {
+  const page = await preview(t);
+  const turn = (running, extra = []) => page.evaluate(([running, extra]) => window.__preview.patch({
+    turnRunning: running, entriesFrom: 0, entriesTail: [
+      ...Array.from({ length: 30 }, (_, i) => ({ kind: 'user', text: `Question ${i}`, images: 0 })),
+      { kind: 'assistant', text: 'Selected line', reasoning: '', streaming: running }, ...extra,
+    ],
+  }), [running, extra]);
+  const later = Array.from({ length: 6 }, (_, i) => ({ kind: 'user', text: `Later ${i}`, images: 0 }));
+  await turn(true);
+  const view = page.locator('.scroller'), line = view.locator('[data-entry="30"] .prose p');
+  await line.waitFor();
+  await line.evaluate(el => getSelection().selectAllChildren(el));
+  await turn(true, later);
+  await view.getByText('Later 5', { exact: true }).waitFor();
+  // Read near the new end, where a shorter column would clamp the scroll position.
+  await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const top = () => line.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await turn(false, later.slice(0, 3));
+  await view.getByText('Later 5', { exact: true }).waitFor({ state: 'detached' });
+  assert.ok(Math.abs(await top() - before) <= 1, `moved ${await top() - before}px`);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.waitForFunction(() => !document.querySelector('.scroller > .column').style.minHeight);
+});
+
+test(`${browserName}: selected text stays put when the prompt box gets shorter`, async t => {
+  const page = await preview(t);
+  await page.evaluate(() => window.__preview.patch({ turnRunning: false, entriesFrom: 0, entriesTail: [
+    ...Array.from({ length: 30 }, (_, i) => ({ kind: 'user', text: `Question ${i}`, images: 0 })),
+    { kind: 'assistant', text: 'Selected line', reasoning: '', streaming: false },
+  ] }));
+  const view = page.locator('.scroller'), line = view.locator('[data-entry="30"] .prose p');
+  await line.waitFor();
+  const padding = () => view.evaluate(el => parseFloat(getComputedStyle(el).paddingBottom));
+  const resize = height => page.locator('.composer').evaluate((el, height) => { el.style.minHeight = height; }, height);
+  const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+  const short = await padding();
+  await resize(`${short + 80}px`);
+  await settle();
+  assert.ok(await padding() > short, 'the chat reserves room for the taller prompt box');
+  await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await settle();
+  await line.evaluate(el => getSelection().selectAllChildren(el));
+  await settle();
+  const top = () => line.evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await resize('');
+  await settle();
+  assert.ok(Math.abs(await top() - before) <= 1, `moved ${await top() - before}px`);
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await settle();
+  assert.equal(await padding(), short);
 });
 
 test(`${browserName}: a unique transcript jump is consumed, saves reading position and keeps the outline bounded`, async t => {
@@ -80,29 +170,21 @@ test(`${browserName}: a unique transcript jump is consumed, saves reading positi
   await page.locator('[data-entry="0"]').waitFor();
 });
 
-test(`${browserName}: reading depth reveals original paragraphs and resets on replacement`, async t => {
+test(`${browserName}: a shortened file name opens the file, or asks which one`, async t => {
   const page = await preview(t);
-  const paragraphs = ['Opening.', 'Context. '.repeat(45), 'Evidence. '.repeat(35), 'Warning: check first.', 'Closing.'];
-  const replace = text => page.evaluate(text => window.__preview.patch({ turnRunning: false, entries: [
-    { kind: 'user', text: 'Explain' }, { kind: 'assistant', text, reasoning: '', streaming: false },
-  ] }), text);
-  await replace(paragraphs.join('\n\n'));
-  const depth = page.getByRole('group', { name: 'Reading depth' });
-  const visible = () => page.locator('.k-assistant .prose p:visible').allInnerTexts();
-  await depth.waitFor();
-  assert.deepEqual(await visible(), paragraphs.map(p => p.trim()));
-  await depth.getByText('Essential').press('Enter');
-  assert.deepEqual(await visible(), ['Opening.', 'Warning: check first.', 'Closing.']);
-  await page.getByText('Show 2 paragraphs').press('Enter');
-  assert.deepEqual(await visible(), paragraphs.map(p => p.trim()));
-  await depth.getByText('Conversational').press('Enter');
-  assert.equal((await visible()).length, 4);
-  await replace('Updated ' + paragraphs.join('\n\n'));
-  await page.getByText('Updated Opening.').waitFor();
-  assert.equal((await visible()).length, 5);
-  await replace('Brief answer.');
-  await page.getByText('Brief answer.').waitFor();
-  assert.equal(await depth.count(), 0);
+  await page.evaluate(() => {
+    window.__preview.boardFiles = { 'src/server/quota.rs': 'one\ntwo\nthree', 'src/a/mod.rs': 'a', 'src/b/mod.rs': 'b' };
+    window.__preview.patch({ turnRunning: false, entries: [{ kind: 'user', text: 'Where?' },
+      { kind: 'assistant', text: 'In `quota.rs:2` and `mod.rs`.', reasoning: '', streaming: false }] });
+  });
+  const opened = () => page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); return [ui.filePath, ui.fileLines?.start ?? null]; });
+  await page.getByRole('link', { name: 'mod.rs', exact: true }).press('Enter');
+  await page.getByRole('menuitem', { name: 'src/b/mod.rs' }).click();
+  assert.deepEqual(await opened(), ['src/b/mod.rs', null]);
+  await page.evaluate(async () => { (await import('/src/ui.ts')).ui.inspectorOpen = false; });
+  await page.getByRole('link', { name: 'quota.rs:2' }).click();
+  await page.waitForFunction(async () => (await import('/src/ui.ts')).ui.filePath === 'src/server/quota.rs');
+  assert.deepEqual(await opened(), ['src/server/quota.rs', 2]);
 });
 
 test(`${browserName}: related topics jump beyond the outline page and keep keyboard focus`, async t => {
@@ -264,13 +346,13 @@ test(`${browserName}: skipped work never becomes the next step and a question pa
     { status: 'blocked', text: 'Release' },
     { status: 'pending', text: 'Notify' },
   ];
-  await page.evaluate(plan => window.__preview.patch({ turnRunning: true, waitingForBackground: true,
-    turnStartedAtMs: Date.now() - 25 * 3600000, plan }), plan);
-  const card = page.locator('.plan-card');
-  const wait = page.locator('.working').filter({ hasText: 'Waiting for background work' });
+  await page.evaluate(() => window.__preview.patch({ turnRunning: true, waitingForBackground: true,
+    turnStartedAtMs: Date.now() - 25 * 3600000, plan: [] }));
+  await page.evaluate(plan => window.__preview.patch({ plan }), plan);
+  const card = page.getByRole('list', { name: 'Plan' });
+  const wait = page.locator('.scroller .work').filter({ hasText: 'Waiting for background work' });
   await wait.getByText('1d 1h elapsed').waitFor();
-  assert.match(await card.locator('summary').innerText(), /Notify/);
-  await card.locator('summary').press('Enter');
+  assert.equal(await card.locator('[aria-current]').count(), 0, 'nothing pending is shown as current');
   for (const status of ['skipped', 'blocked']) {
     const label = card.getByText(`${status}:`, { exact: true });
     await label.waitFor();
@@ -280,7 +362,7 @@ test(`${browserName}: skipped work never becomes the next step and a question pa
     { id: 'when', text: 'When?', options: [], multi: false, recommended: null },
   ] } }), [...plan.slice(0, 2), { status: 'in_progress', text: 'Notify' }]);
   await page.locator('.card.question').waitFor();
-  assert.equal(await page.locator('.transcript-footer .spinner, .transcript-footer .working').count(), 0);
+  assert.equal(await page.locator('.scroller [data-o="now"], .scroller [data-s="now"], .scroller .working').count(), 0);
   await page.locator('.send-group').getByRole('button', { name: /Stop/ }).click({ trial: true });
   await page.evaluate(() => window.__preview.patch({ question: null }));
   await wait.getByText('1d 1h elapsed').waitFor();

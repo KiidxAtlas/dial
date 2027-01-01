@@ -144,6 +144,18 @@ impl Inventory {
     /// the process are rendered (no free disk or available memory), so rebuilding the system
     /// prompt keeps identical bytes; `read sys://host` has the live values.
     pub fn compact(&self) -> String {
+        let mut out = self.compact_machine();
+        out.push_str("- Live host state: read `sys://procs`, `sys://ports`, `sys://host`.\n");
+        if cfg!(target_os = "linux") && self.present.iter().any(|tool| tool == "strace") {
+            out.push_str(
+                "- `shell` action=run with `trace: true` runs a command under strace and summarizes the programs, paths, permissions and network it touched.\n",
+            );
+        }
+        out
+    }
+
+    /// Stable environment facts without references to tool-specific routes.
+    pub fn compact_machine(&self) -> String {
         let mut machine = format!("{} {}, {} CPUs", self.os, self.arch, self.cpus);
         if let Some(total) = self.memory_total {
             machine.push_str(&format!(", {} RAM", super::bytes(total)));
@@ -167,12 +179,6 @@ impl Inventory {
         let mut out = format!("- Machine: {machine}.\n- On PATH: {tools}.\n");
         if !self.missing.is_empty() {
             out.push_str(&format!("- Not installed: {}.\n", self.missing.join(", ")));
-        }
-        out.push_str("- Live host state: read `sys://procs`, `sys://ports`, `sys://host`.\n");
-        if cfg!(target_os = "linux") && self.present.iter().any(|tool| tool == "strace") {
-            out.push_str(
-                "- `shell` action=run with `trace: true` runs a command under strace and summarizes the programs, paths, permissions and network it touched.\n",
-            );
         }
         out
     }

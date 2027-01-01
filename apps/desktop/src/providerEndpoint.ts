@@ -146,15 +146,16 @@ export interface ProviderStatus {
   models?: number;
 }
 export interface ListedReply {
-  models?: { provider?: string; sources?: string[] }[];
+  models?: { provider?: string; model_id?: string; label?: string; sources?: string[] }[];
   checked?: { provider_status?: ProviderStatus[] } | null;
 }
 export interface TestResult {
-  ok: boolean;
+  /** null means there was no live result, not that the connection failed. */
+  ok: boolean | null;
   text: string;
 }
 
-const OK_STATES = new Set(["ok", "ready", "reachable", "cached"]);
+const LIVE_STATES = new Set(["ok", "reachable"]);
 const STATE_TEXT: Record<string, string> = {
   "auth-required": "Needs an API key or sign-in",
   "not-set-up": "Not set up",
@@ -164,7 +165,10 @@ const STATE_TEXT: Record<string, string> = {
 
 /** Local servers the Providers page looks for. The engine finds them at their usual addresses, or
  *  at the ones its environment names, so their models need no custom endpoint. */
-const LOCAL_SERVERS = [{ id: "ollama", name: "Ollama" }, { id: "lm-studio", name: "LM Studio" }];
+const LOCAL_SERVERS = [
+  { id: "ollama", name: "Ollama" }, { id: "lm-studio", name: "LM Studio" },
+  { id: "mlx-serve", name: "MLX-Serve" }, { id: "llama-cpp", name: "llama.cpp" },
+];
 export interface LocalServer {
   id: string;
   name: string;
@@ -173,14 +177,16 @@ export interface LocalServer {
   text: string;
 }
 export function localServers(reply: ListedReply): LocalServer[] {
-  return LOCAL_SERVERS.map(({ id, name }) => {
-    const seen = (reply.checked?.provider_status ?? []).filter((s) => s.id === id);
+  const statuses = reply.checked?.provider_status ?? [];
+  // Keep the two setup shortcuts on older engines; show other servers only when probed.
+  return LOCAL_SERVERS.filter(({ id }) => id === "ollama" || id === "lm-studio" || statuses.some(s => s.id === id)).map(({ id, name }) => {
+    const seen = statuses.filter((s) => s.id === id);
     const up = seen.find((s) => s.state === "reachable");
     const count = Number(up?.models ?? 0);
     const text = up
-      ? [up.base_url, count ? plural(count) : `No models yet. Download one in ${name}, then check again.`].filter(Boolean).join(" · ")
+      ? [up.base_url, count ? plural(count) : `No models yet. Load a model in ${name}, then check again.`].filter(Boolean).join(" · ")
       : seen.some((s) => s.state === "auth-required")
-        ? "It is running but asks for a key. Add it as a custom endpoint to save one."
+        ? "This endpoint asks for a key. Add it as a custom endpoint to save one."
         : `Start ${name}, then check again.`;
     return { id, name, running: !!up, models: count, text };
   });
@@ -188,11 +194,10 @@ export function localServers(reply: ListedReply): LocalServer[] {
 
 const plural = (n: number) => `${n} model${n === 1 ? "" : "s"}`;
 
-/** What a connection test found for `provider`: the engine's probe status when it reports one
- *  (newer engines), else a count of the models listed for it. */
+/** Model discovery can establish endpoint reachability, not successful chat or a working key. */
 export function testResult(reply: ListedReply, provider: string): TestResult {
-  // Discovery can report one id twice (a built-in and a configured record); the healthiest wins.
-  const rank = (s: ProviderStatus) => (OK_STATES.has(s.state) ? 2 : 0) + (Number(s.models ?? 0) > 0 ? 1 : 0);
+  // Prefer live evidence to a cached catalog, even when the catalog has more rows.
+  const rank = (s: ProviderStatus) => (LIVE_STATES.has(s.state) ? 2 : 0) + (Number(s.models ?? 0) > 0 ? 1 : 0);
   const status = (reply.checked?.provider_status ?? [])
     .filter((s) => s.id === provider)
     .reduce<ProviderStatus | undefined>((best, s) => (!best || rank(s) > rank(best) ? s : best), undefined);
@@ -200,13 +205,14 @@ export function testResult(reply: ListedReply, provider: string): TestResult {
   if (!status && provider === "antigravity-cli" && Array.isArray(reply.checked?.provider_status)) {
     return { ok: false, text: "The engine did not report Antigravity CLI. Check that agy is installed and visible to Dial, and that the engine supports it." };
   }
-  if (!status && Array.isArray(reply.checked?.provider_status) && !(reply.models ?? []).some((m) => m.provider === provider)) {
-    return { ok: false, text: "Dial did not check this provider. If you just added it, restart the engine (Settings › Updates) and test again." };
-  }
   if (status) {
     const detail = status.detail?.trim();
     const models = Number(status.models ?? 0);
-    if (OK_STATES.has(status.state)) {
+    if (status.state === "cached" || status.state === "ready") {
+      const source = status.state === "cached" ? "Cached catalog" : "Configured";
+      return { ok: null, text: `${source}${models ? ` · ${plural(models)}` : ""}. Connection not confirmed.${detail ? ` ${detail}` : ""}` };
+    }
+    if (LIVE_STATES.has(status.state)) {
       return models > 0
         ? { ok: true, text: `✓ Connected · ${plural(models)}` }
         : { ok: true, text: `Connected, but no models were listed${detail ? `: ${detail}` : ""}` };
@@ -214,9 +220,17 @@ export function testResult(reply: ListedReply, provider: string): TestResult {
     const head = STATE_TEXT[status.state] ?? status.state;
     return { ok: false, text: detail ? `${head}: ${detail}` : head };
   }
-  // A catalog-only row is a model Dial knows of, not one the server answered with.
-  const found = (reply.models ?? []).filter((m) => m.provider === provider && !(m.sources?.length && m.sources.every((s) => s === "catalog"))).length;
-  return found > 0 ? { ok: true, text: `✓ ${plural(found)}` } : { ok: false, text: "No models found" };
+  const rows = (reply.models ?? []).filter(m => m.provider === provider);
+  if (rows.length) {
+    const listed = rows.filter(m => m.sources?.includes("listing")).length;
+    const catalogOnly = rows.every(m => m.sources?.length && m.sources.every(s => s === "catalog"));
+    const source = listed ? `${plural(listed)} listed` : catalogOnly ? "Catalog only" : "Known models";
+    return { ok: null, text: `${source}. Connection not confirmed.` };
+  }
+  if (Array.isArray(reply.checked?.provider_status)) {
+    return { ok: null, text: "Dial did not check this provider. If you just added it, restart the engine (Settings › Updates) and test again." };
+  }
+  return { ok: false, text: "No models found" };
 }
 
 /** The `list_models` provider id behind a Providers-page entry: an API key's `api-key:openai`

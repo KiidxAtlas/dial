@@ -20,7 +20,9 @@ use image::RgbaImage;
 #[cfg(target_os = "windows")]
 use self::ax::Win32Ax;
 #[cfg(target_os = "windows")]
-use super::backend::{AxBackend, Backend, DeliveryMode, PointerEvent};
+use super::backend::{
+    AxBackend, Backend, DeliveryMode, NativeBatchOutcome, NativeBatchStep, PointerEvent,
+};
 #[cfg(target_os = "windows")]
 use super::control::OperationToken;
 #[cfg(target_os = "windows")]
@@ -31,7 +33,8 @@ use super::frame::FrameGeometry;
 use super::keys::KeyName;
 #[cfg(target_os = "windows")]
 use super::types::{
-    CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopWindow, DisplaySelector, Target,
+    CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopPoint, DesktopWindow, DisplaySelector,
+    Target, WindowAction, WindowBounds,
 };
 
 #[cfg(target_os = "windows")]
@@ -154,6 +157,76 @@ impl Backend for Win32Backend {
         input::hold_keys(&mut self.global_input, target, keys, duration, mode)
     }
 
+    fn batch(
+        &mut self,
+        target: &Target,
+        steps: &[NativeBatchStep],
+        frame: Option<&FrameGeometry>,
+        mode: DeliveryMode,
+        stop_on_dialog: bool,
+        token: &OperationToken,
+    ) -> CoreResult<NativeBatchOutcome> {
+        token.check()?;
+        if let Target::Window(id) = target
+            && mode == DeliveryMode::Foreground
+        {
+            return input::foreground_batch(id, steps, stop_on_dialog);
+        }
+        let dialog_watch = if stop_on_dialog {
+            if let Target::Window(id) = target {
+                let win = self.window(id)?;
+                win.pid.map(|pid| {
+                    let prior: std::collections::HashSet<String> = self
+                        .windows()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|w| w.pid == Some(pid) && w.id != *id)
+                        .map(|w| w.id)
+                        .collect();
+                    (id.clone(), pid, prior)
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut completed = 0usize;
+        for step in steps {
+            token.check()?;
+            match step {
+                NativeBatchStep::Pointer(event) => {
+                    let frame = frame.ok_or_else(|| {
+                        super::error::DesktopError::invalid_coordinate_frame(
+                            "batch pointer step requires a captured coordinate frame",
+                        )
+                    })?;
+                    self.pointer(target, event.clone(), frame, mode, token)?;
+                }
+                NativeBatchStep::TypeText(text) => self.type_text(target, text, mode, token)?,
+                NativeBatchStep::KeyChord(keys) => self.key_chord(target, keys, mode, token)?,
+                NativeBatchStep::Wait(duration) => super::control::wait(*duration)?,
+            }
+            completed += 1;
+            if !step.is_wait()
+                && let Some((target_id, pid, prior)) = &dialog_watch
+                && let Ok(windows) = self.windows()
+            {
+                let opened = super::backend::newly_opened_dialogs(windows, target_id, *pid, prior);
+                if !opened.is_empty() {
+                    return Ok(NativeBatchOutcome {
+                        completed,
+                        dialogs: opened,
+                    });
+                }
+            }
+        }
+        Ok(NativeBatchOutcome {
+            completed,
+            dialogs: Vec::new(),
+        })
+    }
+
     fn menu_items(
         &mut self,
         window: &DesktopWindow,
@@ -176,6 +249,45 @@ impl Backend for Win32Backend {
     fn raise_window(&mut self, id: &str, token: &OperationToken) -> CoreResult<()> {
         token.check()?;
         input::raise_window(id)
+    }
+
+    fn set_window_bounds(
+        &mut self,
+        id: &str,
+        bounds: &WindowBounds,
+        token: &OperationToken,
+    ) -> CoreResult<DesktopWindow> {
+        token.check()?;
+        let current = self.window(id)?;
+        input::set_window_bounds(id, &current, bounds)?;
+        token.check()?;
+        self.window(id)
+    }
+
+    fn window_action(
+        &mut self,
+        id: &str,
+        action: WindowAction,
+        token: &OperationToken,
+    ) -> CoreResult<()> {
+        token.check()?;
+        input::window_action(id, action)
+    }
+
+    fn cursor_position(&mut self) -> CoreResult<DesktopPoint> {
+        input::cursor_position()
+    }
+
+    fn key_state(
+        &mut self,
+        target: &Target,
+        key: KeyName,
+        down: bool,
+        mode: DeliveryMode,
+        token: &OperationToken,
+    ) -> CoreResult<()> {
+        token.check()?;
+        input::key_state(&mut self.global_input, target, key, down, mode)
     }
 
     fn ax(&mut self) -> Option<&mut dyn AxBackend> {

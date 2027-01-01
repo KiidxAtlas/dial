@@ -484,3 +484,88 @@ fn batched_write_paths_expand_atomically_without_touching_sources() {
     assert!(expand(&ws, &mut invalid).is_err());
     assert_eq!(invalid.arguments, before);
 }
+
+#[test]
+fn edit_headers_recover_only_the_file_their_tag_was_issued_for() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(root.path()).unwrap();
+    std::fs::create_dir_all(root.path().join("app")).unwrap();
+    std::fs::create_dir_all(root.path().join("other")).unwrap();
+    let mut tags = Vec::new();
+    for (path, text) in [
+        ("app/a.py", "a = 1\n"),
+        ("app/b.py", "b = 1\n"),
+        ("app/same.py", "same\n"),
+        ("other/same.py", "same\n"),
+    ] {
+        std::fs::write(root.path().join(path), text).unwrap();
+        let absolute = ws.resolve(path).unwrap();
+        ws.record_edit_witnesses(&absolute, text, &[(1, 1)])
+            .unwrap();
+        let read = crate::tools::execute(&ws, "read", &json!({"path": path}), Default::default());
+        let header = read.text.lines().next().unwrap().to_owned();
+        tags.push(header.rsplit_once('#').unwrap().1[..4].to_owned());
+    }
+    let [a, b, same, _] = &tags[..] else {
+        unreachable!()
+    };
+    let expanded = |input: String| {
+        let mut edit = call("edit", json!({"input": input}));
+        expand(&ws, &mut edit).unwrap();
+        edit.arguments["input"].as_str().unwrap().to_owned()
+    };
+    // Repeated and omitted leading directories, in one batch; edit rows stay untouched.
+    assert_eq!(
+        expanded(format!(
+            "[app/app/a.py#{a}]\nPUT 1.=1:\n+[app/app/a.py#{a}]\n[b.py#{b}]\nCUT 1.=1\n"
+        )),
+        format!("[app/a.py#{a}]\nPUT 1.=1:\n+[app/app/a.py#{a}]\n[app/b.py#{b}]\nCUT 1.=1\n")
+    );
+    for unchanged in [
+        // Another file's tag, an unrelated directory, and two files the tag could mean.
+        format!("[app/app/a.py#{b}]\nCUT 1.=1"),
+        format!("[lib/a2.py#{a}]\nCUT 1.=1"),
+        format!("[same.py#{same}]\nCUT 1.=1"),
+        // A move could repeat the mistake in its destination.
+        format!("[app/app/a.py#{a}]\nMV app/app/c.py"),
+        // An existing path is always taken literally.
+        format!("[app/b.py#{a}]\nCUT 1.=1"),
+    ] {
+        assert_eq!(expanded(unchanged.clone()), unchanged);
+    }
+}
+
+/// The digest stays in the recorded result, which Dial parses; the model anchors by tag.
+#[test]
+fn source_digests_are_left_out_of_the_model_view_only() {
+    use crate::config::types::EditMode;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("a.rs"), "x\n").unwrap();
+    let digest = format!("[Source raw SHA256:{}]\n", "a".repeat(64));
+    let raw = format!("[a.rs#ABCD]\n{digest}1:x\n2:{digest}");
+    let ws = Workspace::new(root.path())
+        .unwrap()
+        .with_edit_mode(EditMode::Hashline);
+    for (name, args) in [
+        ("read", json!({"path":"a.rs"})),
+        ("edit", json!({"input":"[a.rs#ABCD]\nPUT 1.=1:\n+x\n"})),
+        ("write", json!({"path":"a.rs","content":"x\n"})),
+    ] {
+        let call = call(name, args);
+        assert_eq!(
+            model_result(&ws, &call, &raw),
+            format!("[@f1#ABCD]\n1:x\n2:{digest}")
+        );
+        assert_eq!(
+            model_result_without_handles(&ws, &call, &raw),
+            format!("[a.rs#ABCD]\n1:x\n2:{digest}")
+        );
+    }
+    // Command output is arbitrary text, and the replace grammar passes the digest back.
+    assert_eq!(model_result(&ws, &call("bash", json!({})), &raw), raw);
+    let replace = Workspace::new(root.path())
+        .unwrap()
+        .with_edit_mode(EditMode::Replace);
+    let read = call("read", json!({"path":"a.rs"}));
+    assert!(model_result(&replace, &read, &raw).contains(&format!("#ABCD]\n{digest}")));
+}

@@ -248,7 +248,7 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
           <b>{{ statusTitle }}</b>
           <span>{{ headline.detail }}</span>
         </span>
-        <button v-if="unknown" type="button" class="link" @click="load">Retry</button>
+        <button v-if="unknown" type="button" class="s-link" @click="load">Retry</button>
         <SSwitch v-else :model-value="running" label="Run routines" :disabled="switching || (running && !ours)" @update:model-value="setRunning" />
       </div>
 
@@ -268,8 +268,8 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
                 <span>{{ r.access }}</span>
               </span>
             </div>
-            <div class="card-actions">
-              <button type="button" class="link" :disabled="!r.last_session_id" :title="r.last_session_id ? 'Open latest routine chat' : 'No chat available for this run'" @click="viewChat(r)">View</button>
+            <div class="s-actions card-actions">
+              <button type="button" class="s-link" :disabled="!r.last_session_id" :title="r.last_session_id ? 'Open latest routine chat' : 'No chat available for this run'" @click="viewChat(r)">View</button>
               <button type="button" class="icon-btn" :aria-label="`Run log for ${routineTitle(r.entry.prompt)}`" title="Run log" @click="runLog(r.entry)"><Icon name="list" :size="14" /></button>
               <button type="button" class="icon-btn" :aria-label="`Edit ${routineTitle(r.entry.prompt)}`" title="Edit" @click="startEdit(r.entry)"><Icon name="pencil" :size="14" /></button>
               <button type="button" class="icon-btn" :aria-label="`Remove ${routineTitle(r.entry.prompt)}`" title="Remove" @click="remove(r.entry)"><Icon name="trash" :size="14" /></button>
@@ -296,7 +296,7 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
                 <input v-model="times[i]" type="time" required :aria-label="times.length > 1 ? `Time ${i + 1}` : 'Time'" />
                 <button v-if="times.length > 1" type="button" class="icon-btn" :aria-label="`Remove time ${i + 1}`" title="Remove time" @click="removeTime(i)"><Icon name="cross" :size="12" /></button>
               </div>
-              <button v-if="times.length < MAX_TIMES" type="button" class="link add-time" @click="addTime"><Icon name="plus" :size="12" /> Add time</button>
+              <button v-if="times.length < MAX_TIMES" type="button" class="s-link add-time" @click="addTime"><Icon name="plus" :size="12" /> Add time</button>
             </fieldset>
             <fieldset class="field days">
               <legend>On</legend>
@@ -343,9 +343,9 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
 .note, .empty { margin: 0; color: var(--text-muted); font-size: var(--text-sm); }
 .note.error { color: var(--danger); overflow-wrap: anywhere; }
 .status { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-sm-md, 10px); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warning) 12%, transparent); font-size: var(--text-sm); }
-.status.on { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.status.on { background: var(--hover); }
 .status .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }
-.status.on .dot { background: var(--accent); }
+.status.on .dot { background: var(--success); }
 .status-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; color: var(--text-muted); }
 .status-text b { color: var(--text); font-weight: 600; }
 .list { display: flex; flex-direction: column; gap: var(--space-sm); }
@@ -354,24 +354,21 @@ const timesLabel = computed(() => [...new Set(times.value)].filter(t => /^\d\d:\
 .card.paused .card-main { opacity: .6; }
 .card-main { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .card-title { color: var(--text); font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card-when { color: var(--accent); font-size: var(--text-sm); }
+.card-when { color: var(--text-muted); font-size: var(--text-sm); }
 .card-meta { display: flex; flex-wrap: wrap; gap: 2px var(--space-sm); color: var(--text-faint); font-size: var(--text-xs); }
-.card-actions { display: flex; align-items: center; gap: var(--space-xs); margin-inline-start: auto; }
+.card-actions { margin-inline-start: auto; }
 .card-actions .s-switch { margin-left: var(--space-xs); }
-.add { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--space-xs); }
-.link { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: var(--radius-sm); color: var(--accent); font-size: var(--text-sm); background: none; }
-.link:hover:not(:disabled) { text-decoration: underline; }
-.link:disabled { color: var(--text-faint); }
+.add { align-self: flex-start; }
 .create { display: flex; flex-direction: column; gap: var(--space-md, 12px); }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 legend, .field > span { padding: 0; margin-bottom: 6px; color: var(--text-muted); font-size: var(--text-sm); font-weight: 500; }
 .chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-muted); font-size: var(--text-sm); background: transparent; }
 .chip:hover { background: var(--hover); color: var(--text); }
-.chip[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.chip[aria-pressed="true"] { border-color: var(--focus-border); color: var(--text); background: var(--active); }
 .field { display: flex; flex-direction: column; }
 textarea, input[type="time"] { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; }
 textarea { resize: vertical; min-height: 84px; line-height: 1.45; }
-textarea:focus, input[type="time"]:focus { outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 0; border-color: var(--accent); }
+textarea:focus, input[type="time"]:focus { outline: none; border-color: var(--focus-border); }
 .when { display: flex; gap: var(--space-md, 12px); align-items: flex-start; flex-wrap: wrap; }
 .times { width: 160px; gap: 6px; }
 .time-row { display: flex; align-items: center; gap: 4px; }
@@ -381,12 +378,11 @@ textarea:focus, input[type="time"]:focus { outline: 2px solid color-mix(in srgb,
 .daypicker { display: flex; gap: 6px; }
 .day { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border); color: var(--text-muted); font-size: var(--text-sm); font-weight: 600; background: transparent; }
 .day:hover { background: var(--hover); }
-.day[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.day[aria-pressed="true"] { border-color: transparent; background: var(--primary); color: var(--bg); }
 .preview { margin: 0; padding: var(--space-sm) var(--space-sm-md, 10px); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); color: var(--text); line-height: 1.5; }
 .muted { color: var(--text-muted); }
 .check { display: flex; gap: var(--space-sm); align-items: flex-start; font-size: var(--text-sm); color: var(--text); }
 .check input { margin-top: 3px; }
 .check small { display: block; margin-top: 2px; color: var(--text-faint); font-size: var(--text-xs); }
 .foot { display: flex; justify-content: flex-end; gap: var(--space-sm); }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

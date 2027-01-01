@@ -468,10 +468,11 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             // Update $_ after command execution.
             shell.update_last_arg_variable(last_arg);
 
-            result
+            // The stage ran in its own shell: `exit` there does not leave the parent.
+            result.map(|result| ExecutionResult::from(result.exit_code))
         });
 
-        ExecutionSpawnResult::StartedTask(join_handle)
+        ExecutionSpawnResult::StartedTask(join_handle, None)
     }
 
     async fn execute_via_builtin_in_parent_shell(
@@ -505,7 +506,17 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         self,
         func_registration: functions::Registration,
     ) -> Result<ExecutionSpawnResult, error::Error> {
-        let mut shell = self.shell;
+        let mut shell = match self.shell {
+            ShellForCommand::OwnedShell { target, .. } => {
+                let call = FunctionCall {
+                    function: func_registration,
+                    command_name: self.command_name,
+                    args: self.args,
+                };
+                return Ok(spawn_in_subshell(*target, self.params, call));
+            }
+            shell @ ShellForCommand::ParentShell(..) => shell,
+        };
         let last_arg = Self::take_last_arg(&self.args);
 
         let cmd_context = ExecutionContext {
@@ -682,6 +693,7 @@ async fn execute_builtin_command<SE: extensions::ShellExtensions>(
 ) -> Result<ExecutionResult, error::Error> {
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.special_builtin && context.shell.options().posix_mode;
+    let in_subshell = context.shell.is_subshell();
 
     match (builtin.execute_func)(context, args).await {
         Ok(result) => Ok(result),
@@ -689,12 +701,75 @@ async fn execute_builtin_command<SE: extensions::ShellExtensions>(
             // Broken pipe errors should silently return the appropriate exit code
             if let Some(io_err) = e.as_io_error() {
                 if io_err.kind() == std::io::ErrorKind::BrokenPipe {
-                    return Ok(ExecutionExitCode::from(io_err).into());
+                    let mut result: ExecutionResult = ExecutionExitCode::from(io_err).into();
+                    // SIGPIPE ends a Bash subshell, so `while :; do echo; done | head -1` stops.
+                    if in_subshell {
+                        result.next_control_flow = ExecutionControlFlow::ExitShell;
+                    }
+                    return Ok(result);
                 }
             }
 
             Err(if mark_errors_fatal { e.into_fatal() } else { e })
         }
+    }
+}
+
+/// Starts `body` in `shell`, a subshell of its own, without waiting for it. It runs on a blocking
+/// thread because builtins block on their pipes: a stage that shared a thread with the stage at
+/// the other end of its pipe could never finish. The caller must keep the returned value alive;
+/// dropping it cancels the subshell.
+pub(crate) fn spawn_in_subshell<SE: extensions::ShellExtensions>(
+    mut shell: Shell<SE>,
+    params: ExecutionParameters,
+    body: impl interp::Execute + Send + Sync + 'static,
+) -> ExecutionSpawnResult {
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let join_handle = tokio::task::spawn_blocking(move || {
+        tokio::runtime::Handle::current().block_on(async move {
+            let run = async {
+                match body.execute(&mut shell, &params).await {
+                    Ok(result) => result.exit_code,
+                    Err(error) => {
+                        let mut stderr = params.stderr(&shell);
+                        let _ = shell.display_error(&mut stderr, &error);
+                        error.into_result(&shell).exit_code
+                    }
+                }
+            };
+            let exit_code = tokio::select! {
+                biased;
+                _ = cancelled => ExecutionExitCode::GeneralError,
+                exit_code = run => exit_code,
+            };
+            // `exit` and `break` in a subshell do not reach its parent.
+            Ok(ExecutionResult::from(exit_code))
+        })
+    });
+    ExecutionSpawnResult::StartedTask(join_handle, Some(cancel))
+}
+
+/// A shell function call that runs as a pipeline stage. `args` includes the function name.
+struct FunctionCall {
+    function: functions::Registration,
+    command_name: String,
+    args: Vec<CommandArg>,
+}
+
+#[async_trait::async_trait]
+impl interp::Execute for FunctionCall {
+    async fn execute(
+        &self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let context = ExecutionContext {
+            shell,
+            command_name: self.command_name.clone(),
+            params: params.clone(),
+        };
+        let call = invoke_shell_function(self.function.clone(), context, &self.args[1..]).await?;
+        Ok(call.wait().await?.into())
     }
 }
 

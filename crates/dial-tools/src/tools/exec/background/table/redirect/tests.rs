@@ -26,15 +26,17 @@ fn reports_new_failures_written_to_the_target_after_the_job_started() {
     std::fs::write(&log, "test a ... FAILED\n").unwrap();
     let mut redirects = Redirects::new("run > log", dir.path(), dir.path(), Duration::ZERO);
     redirects.since = SystemTime::now() + Duration::from_secs(3600);
-    assert_eq!(redirects.poll(), Vec::<String>::new(), "stale file");
+    assert_eq!(redirects.poll(|_| {}), Vec::<String>::new(), "stale file");
     redirects.since = SystemTime::UNIX_EPOCH;
 
     redirects.last = None;
     std::fs::write(&log, "test b ... ok\ntest c ... FAILED\n").unwrap();
-    let found = redirects.poll();
+    let mut lines = Vec::new();
+    let found = redirects.poll(|line| lines.push(line.to_owned()));
+    assert_eq!(lines, ["test b ... ok", "test c ... FAILED"]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].starts_with("test c ... FAILED (in "), "{found:?}");
 
     redirects.last = None;
-    assert!(redirects.poll().is_empty(), "repeated");
+    assert!(redirects.poll(|_| {}).is_empty(), "repeated");
 }

@@ -2,14 +2,16 @@
 //! built-in conversion as the last resort. Every request goes through [`Client`], so the SSRF guard
 //! and the redirect checks apply to each step.
 
-use super::alternates::{self, MARKDOWN_ACCEPT};
+mod alternates;
+mod sites;
+
 use super::content::{self, Kind};
 use super::documents;
 use super::fetch::{Client, Response};
 use super::reader;
-use super::sites;
 use crate::config::types::WebConfig;
 use crate::tools::Workspace;
+use alternates::MARKDOWN_ACCEPT;
 
 /// The result of rendering one URL.
 pub struct Rendered {

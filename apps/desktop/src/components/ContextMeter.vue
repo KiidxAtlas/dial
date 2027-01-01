@@ -196,7 +196,7 @@ const title = computed(() => {
   inset: 0 auto 0 0;
   border-radius: inherit;
   background: var(--tone);
-  transition: width 300ms var(--ease);
+  transition: width var(--dur-slow) var(--ease);
 }
 .pct {
   min-width: 4ch;

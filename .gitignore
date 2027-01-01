@@ -59,6 +59,11 @@ benchmarks/
 !/examples/benchmarks/
 /examples/benchmarks/**
 !/examples/benchmarks/build-harbor-dial.sh
+!/examples/benchmarks/trial_trace.py
+!/examples/benchmarks/web_grounded.py
+!/examples/benchmarks/test_web_grounded.py
+!/examples/benchmarks/tool_origins.py
+!/examples/benchmarks/test_trial_trace.py
 !/examples/benchmarks/decision_advice_ab.py
 !/examples/benchmarks/test_decision_advice_ab.py
 !/examples/benchmarks/helper_quality.py

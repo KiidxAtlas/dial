@@ -154,6 +154,7 @@ pub(super) fn render(
     files: &[GrepFile],
     page: &str,
     returned_body: usize,
+    reserved: usize,
 ) -> String {
     let mut targets = Vec::new();
     for file in files.iter().take(16) {
@@ -186,7 +187,7 @@ pub(super) fn render(
     let mut out = NOTICE.to_owned();
     // Reserve before the ordinary reader records anything: never clip a witnessed excerpt.
     let budget = MAX_GREP_OUTPUT
-        .saturating_sub(page.len() + out.len())
+        .saturating_sub(page.len() + out.len() + reserved)
         .min(6 * 1024 - out.len());
     out.push_str(&navigation::source_section(ws, &hits, budget));
     out

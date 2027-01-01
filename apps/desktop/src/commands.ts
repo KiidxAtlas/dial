@@ -208,6 +208,7 @@ export function commands(snap: OpenSnapshot, sessionLimit = Infinity): Command[]
     run: () => (ui.inspectorOpen = !ui.inspectorOpen),
   });
   add({ id: "browser", group: "View", label: "Open the browser", icon: "globe", hint: "⇧⌘B", keywords: "web page preview localhost url", run: () => showPanel("browser") });
+  add({ id: "research", group: "View", label: "Open Research", icon: "book", keywords: "sources map graph web citations investigation project", run: () => showPanel("research") });
   add({ id: "boards", group: "View", label: "Open Boards", icon: "chip", keywords: "hardware serial USB Arduino ESP32 monitor capture", run: () => showPanel("boards") });
   add({ id: "files", group: "View", label: "Browse files", icon: "folder", hint: "⇧⌘E", keywords: "explorer tree project open file", run: () => showPanel("files") });
   add({ id: "quick-open", group: "View", label: "Quick-open project file", icon: "file", hint: "⌘P", run: () => { ui.filePalette = true; ui.paletteOpen = true; } });
@@ -242,8 +243,9 @@ export function commands(snap: OpenSnapshot, sessionLimit = Infinity): Command[]
   const page = (tab: SettingsTab) => () => { ui.settingsTab = tab; ui.settingsOpen = true; };
   // Labels match the Settings menu, and each names its terminal command, so one name works in both.
   add({ id: "roles", group: "Project", label: "Roles & presets", icon: "gear", keywords: "/models roles presets small task coach tester memory /modelpreset", run: page("roles") }, live);
-  add({ id: "library", group: "App", label: "Model library", icon: "gear", keywords: "/models download local language image models diffusion mlx gguf hugging face delete", run: page("library") });
+  add({ id: "library", group: "App", label: "Local models", icon: "gear", keywords: "model library /models download local language image models diffusion mlx gguf hugging face delete", run: page("library") });
   add({ id: "providers", group: "App", label: "Providers", icon: "gear", keywords: "login account api key provider settings sign-in /providers", run: page("providers") });
+  add({ id: "websearch", group: "App", label: "Web search", icon: "search", keywords: "internet search provider api key exa brave tavily /settings", run: page("websearch") });
   add({ id: "images", group: "App", label: "Image generation", icon: "gear", keywords: "image model picture flux /images", run: page("images") });
   add({ id: "appearance", group: "App", label: "Appearance", icon: "gear", keywords: "theme background zoom cards diagrams /theme", run: page("appearance") });
   add({ id: "usage", group: "Project", label: "Usage & stats", icon: "gear", keywords: "usage cost tokens stats limits context /stats /usage /cost", run: page("usage") }, live);
@@ -276,13 +278,13 @@ export function commands(snap: OpenSnapshot, sessionLimit = Infinity): Command[]
   add({ id: "relay-status", group: "Integrations", label: "Collaboration relay status", icon: "chat", keywords: "relay collab local server status /relay", run: page("integrations") }, live);
   add({ id: "relay-start", group: "Integrations", label: "Start the collaboration relay", icon: "chat", keywords: "relay collab local server start /relay", run: page("integrations") }, live);
   add({ id: "relay-stop", group: "Integrations", label: "Stop the collaboration relay", icon: "stop", keywords: "relay collab local server stop /relay", run: page("integrations") }, live);
-  add({ id: "profile", group: "Integrations", label: "Choose a capability profile", icon: "shield", keywords: "profile capability tools restrict /profile", run: page("integrations") }, live);
+  add({ id: "profile", group: "Integrations", label: "Choose a model profile", icon: "shield", keywords: "model profile capability tools restrict /profile", run: page("roles") }, live);
   add({ id: "security-scans", group: "Git", label: "Security scans", icon: "shield", keywords: "security scan findings vulnerabilities report /security", run: () => { ui.settingsOpen = false; runTyped(snap, "security", "", []); } }, live);
   add({ id: "security", group: "Git", label: "Ask for a security review…", icon: "shield", keywords: "security scan plan review audit /security", run: startTyping("Review this project for security problems. Do not change any files. Focus on: ") }, live);
   add({ id: "plan-review", group: "Autonomy", label: "Re-open the submitted plan", icon: "list", keywords: "plan review approve /plan-review", run: () => runTyped(snap, "plan-review", "", []) }, live);
-  add({ id: "computer-status", group: "Autonomy", label: "Computer use: check status and permissions", icon: "monitor", keywords: "computer use desktop control screenshots input permission /computer", run: page("integrations") }, live);
-  add({ id: "computer-on", group: "Autonomy", label: "Computer use: turn on", icon: "monitor", keywords: "computer use desktop control enable /computer", run: page("integrations") }, live);
-  add({ id: "computer-off", group: "Autonomy", label: "Computer use: turn off", icon: "monitor", keywords: "computer use desktop control disable /computer", run: page("integrations") }, live);
+  add({ id: "computer-status", group: "Autonomy", label: "Computer use: check status and permissions", icon: "monitor", keywords: "computer use desktop control screenshots input permission /computer", run: page("computer") }, live);
+  add({ id: "computer-on", group: "Autonomy", label: "Computer use: turn on", icon: "monitor", keywords: "computer use desktop control enable /computer", run: page("computer") }, live);
+  add({ id: "computer-off", group: "Autonomy", label: "Computer use: turn off", icon: "monitor", keywords: "computer use desktop control disable /computer", run: page("computer") }, live);
   add({ id: "lora-training", group: "Learning", label: "Train a LoRA adapter", icon: "activity", keywords: "learn train fine tune mlx gguf examples base model", run: page("training") }, live);
   add({ id: "learn-status", group: "Learning", label: "Learning status", icon: "activity", keywords: "learn train self improvement versions rollback status jobs cycle panel /learn", run: () => { ui.settingsOpen = false; void learningStatus(); } }, live);
   add({ id: "understanding", group: "Learning", label: "How this project fits together", icon: "brain", keywords: "understanding architecture components map /understanding", run: () => void understandingView() }, live);

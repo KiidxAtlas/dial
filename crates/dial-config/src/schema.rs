@@ -38,6 +38,9 @@ pub fn search_terms(path: &str) -> &'static str {
             "connections connect credentials authentication login api server endpoint provider"
         }
         "mcp" => "connections connect mcp external tools servers integrations",
+        "web" | "web.search_provider" => {
+            "web search internet online api key exa brave tavily kagi google duckduckgo searxng"
+        }
         "keys" => "keyboard shortcuts hotkeys bindings remap keys",
         "ui.theme" => "appearance colors colours dark light theme",
         path if path.starts_with("memory.") => {

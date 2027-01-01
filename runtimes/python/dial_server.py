@@ -1413,19 +1413,6 @@ def watch_parent():
         threading.Thread(target=watch_parent, daemon=True).start()
 
 
-def install_lm_remapping(utils=None):
-    """Map qwen4_moe checkpoints onto MLX-LM's qwen4_exp implementation."""
-    if utils is None:
-        import importlib
-        try:
-            utils = importlib.import_module("mlx_lm.utils")
-        except ImportError:
-            return
-    remapping = getattr(utils, "MODEL_REMAPPING", None)
-    if isinstance(remapping, dict):
-        remapping.setdefault("qwen4_moe", "qwen4_exp")
-
-
 def horizon_kv_enabled(env=None):
     source = os.environ if env is None else env
     return str(source.get("DIAL_HORIZON_KV", "")).strip().lower() in ("1", "true", "yes", "on")
@@ -1635,12 +1622,14 @@ def main():
         install_vision_cache_policy(server)
         install_vision_thinking_control(server)
         install_vision_stats(server)
-        from dial_steering import install_vision_server
+        from dial_steering import install_mlx_compat, install_vision_server
+        install_mlx_compat('mlx_vlm')
         specification = os.environ.get("DIAL_STEERING_SPEC", "")
         install_vision_server(server, json.loads(specification) if specification else None)
         server.main()
         return
-    install_lm_remapping()
+    from dial_steering import install_mlx_compat
+    install_mlx_compat('mlx_lm')
     from mlx_lm import server
     install_horizon_kv(server)
     # The pinned server has no formatter factory parameter; replace this single protocol boundary.

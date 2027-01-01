@@ -64,7 +64,7 @@ impl Default for VerificationConfig {
             inputs: BTreeMap::new(),
             review: IndependentReviewConfig::default(),
             quality_review: false,
-            result_review: true,
+            result_review: false,
         }
     }
 }

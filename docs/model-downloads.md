@@ -6,6 +6,26 @@ uses installed weights only. If the configured checkpoint has moved or is incomp
 stays connected and reports the problem so you can pick a model in the same session. Download missing
 weights explicitly with `dial setup`, role preparation in `/models`, or Get models.
 
+In Desktop, open the model picker and choose **Get models** to browse downloads, or
+**Local** to select an installed model. **Your models** and **Local** appear before **Discover**.
+Provider listings alone do not prove a signed-in account or a running server.
+
+**Download** saves weights without changing your chat. **Download & use** also prepares the
+selected model for the current chat. Cancelling, switching chats or choosing another model
+while it downloads stops automatic selection. If preparation fails, the previous selection
+remains, though its server may need to reload.
+
+Approved MLX setup and updates rebuild the private environment and check both text and
+vision imports. Dial restores the previous environment if installation or verification fails.
+
+## When a model works in another app
+
+On-device loading uses Dial’s selected runtime, which may support different architectures
+than another app. Dial recognizes `qwen4_moe` checkpoints in its MLX vision loader without
+editing the downloaded files. For an unsupported architecture that already works in LM Studio,
+start LM Studio’s local server, reload the picker, then choose **Providers → LM Studio**.
+This uses that server instead of loading another copy in Dial. Dial does not switch servers automatically.
+
 ## Keeping installed chat models ready
 
 For a new interactive chat, set `preparation.local_preload = true` to start the selected
@@ -66,7 +86,7 @@ Typing moves to the query, and Enter searches Hugging Face. Results receive list
 selects rather than repeating the search. Clearing the query restores offline suggestions while
 refreshing the live catalog. F5 refreshes installed models and retries catalog metadata.
 
-In Desktop, **Settings → Models → Model library → Image models** offers offline starting points and an explicit online text-to-image search. Open **Files & size** to inspect the repository size before confirming a download into the Hugging Face cache. Desktop downloads the whole repository (which may include several variants), unlike the terminal’s component selection below. Downloading does not assign an image role or switch chat models.
+In Desktop, **Settings → Models → Local models → Image models** offers offline starting points and an explicit online text-to-image search. Open **Files & size** to inspect the repository size before confirming a download into the Hugging Face cache. Desktop downloads the whole repository (which may include several variants), unlike the terminal’s component selection below. Downloading does not assign an image role or switch chat models.
 
 The **Images** shelf searches Hugging Face for **Diffusers** repositories tagged **text-to-image**,
 the layouts Dial runs itself, not models guessed from names or vision-input capabilities. Browsing

@@ -698,7 +698,7 @@ fn native_tool_guidance_and_result_work_without_reasoning_output() {
     assert_eq!(requests.len(), 2);
     assert!(mentions(
         &requests[0],
-        crate::agent::prompts::system::DECISION_BOUNDARY
+        crate::agent::prompts::system::CHECK_RULES
     ));
     assert!(!mentions(&requests[0], "amber-472"));
     assert!(!mentions(&requests[0], "@tool {"));
@@ -710,6 +710,44 @@ fn native_tool_guidance_and_result_work_without_reasoning_output() {
     assert_eq!(pair[1]["role"], "tool");
     assert_eq!(pair[1]["tool_call_id"], "call-read");
     assert!(pair[1]["content"].as_str().unwrap().contains("amber-472"));
+}
+
+#[test]
+fn negative_probes_publish_the_real_exit_without_retry_coaching() {
+    let server = llm::fake::serve(vec![
+        calls(&[
+            ("bash", json!({"command":"test -f absent.txt"})),
+            (
+                "bash",
+                json!({"command":"command -v dial_absent_probe_9382"}),
+            ),
+        ]),
+        slots(),
+        response("The file test returned false.", None),
+    ]);
+    with_agent("approval='auto'\n[compaction]\nenabled=false", |agent| {
+        connect(agent, &server.url);
+        agent
+            .turn(
+                "Check for absent.txt and dial_absent_probe_9382",
+                &mut NullUi,
+            )
+            .unwrap();
+        let messages = agent.session.messages();
+        let mut results = messages.iter().filter(|m| m["role"] == "tool");
+        let accepted = results.next().unwrap();
+        let result = results.next().unwrap();
+        for probe in [accepted, result] {
+            assert_eq!(probe["dial_execution"]["process"]["exit_code"], 1);
+            assert_eq!(probe["dial_evidence"]["result_kind"], "negative_discovery");
+        }
+        assert_eq!(accepted["is_error"], false);
+        assert_eq!(result["is_error"], true);
+        assert_eq!(result["dial_evidence"]["error_class"], "nonzero_exit");
+        let text = result["content"].as_str().unwrap();
+        assert!(text.contains("Probe returned false"), "{text}");
+        assert!(!text.contains("Retry barrier:"));
+    });
 }
 
 #[test]
@@ -741,6 +779,7 @@ fn compaction_preserves_published_read_and_check_evidence() {
                     .then_some(&m["dial_evidence"])
             })
             .unwrap();
+        assert_eq!(read["result_kind"], "success");
         let sha = dial_core::sha256_hex(SOURCE);
         assert_eq!(read["source"], json!({"path":"sample.rs", "sha":sha}));
         let store = agent.workspace.artifacts().unwrap();
@@ -3601,6 +3640,7 @@ fn a_command_that_only_prints_a_file_reaches_the_model_as_an_editable_read() {
                 json!({"command":"sed -n '2,3p' source.rs | cut -c1-80; echo == b; cat b.rs; cat long.rs"}),
             )]),
             slots(),
+            response("", Some(("read", json!({"path":"long.rs:190-230"})))),
             response("Inspected.", None),
         ]);
         with_agent(
@@ -3653,6 +3693,16 @@ fn a_command_that_only_prints_a_file_reaches_the_model_as_an_editable_read() {
         assert!(result.contains("fn long_400_name"), "{result}");
         // The lookup hint is only useful while the shell result is what the model sees.
         assert_eq!(result.contains("[hint]"), !native, "{result}");
+        let reread = requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "tool")
+            .unwrap()["content"]
+            .to_string();
+        assert_eq!(reread.contains("[Unchanged read]"), native, "{reread}");
+        assert_eq!(reread.contains("200:fn long_200_name"), !native, "{reread}");
     }
 }
 

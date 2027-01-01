@@ -694,8 +694,8 @@ pub struct ExtensionProgress {
 impl ExtensionProgress {
     // Extension logs include commands, paths and arbitrary subprocess output. Only publish
     // known phases and validated download counters from the managed runtime installer.
-    fn next(previous: Option<&Self>, line: &str) -> Option<Self> {
-        let phase = match line {
+    pub(crate) fn phase(line: &str) -> Option<&str> {
+        Some(match line {
             "archive verified (sha256 ok)" => "Unpacking runtime…",
             "Verifying archive checksum…" => "Verifying runtime…",
             _ if line.starts_with("Archive verified (SHA-256).") => "Unpacking runtime…",
@@ -709,7 +709,11 @@ impl ExtensionProgress {
             _ if line.starts_with("health check passed with ") => "Saving server…",
             _ if crate::updates::archive_counter(line) => line,
             _ => return None,
-        };
+        })
+    }
+
+    fn next(previous: Option<&Self>, line: &str) -> Option<Self> {
+        let phase = Self::phase(line)?;
         Some(Self {
             revision: previous.map_or(1, |p| p.revision.wrapping_add(1)),
             phase: phase.to_owned(),

@@ -137,6 +137,15 @@ pub enum WriteOrigin {
     Formatted,
 }
 
+/// What publishing a commit to the language servers produced.
+#[derive(Default)]
+pub struct Published {
+    /// Notes to append to the edit result.
+    pub notes: String,
+    /// Files format-on-write rewrote after the commit, with the text now saved.
+    pub formatted: Vec<(PathBuf, String)>,
+}
+
 /// Synchronizes committed files with already-running language servers and returns the notes to
 /// append to the edit result: watched-file notices, format-on-write status, and an advisory list of
 /// the error diagnostics this edit introduced (bounded wait; none without a live server).
@@ -144,22 +153,34 @@ pub enum WriteOrigin {
 /// code only when `[lsp] start_on_write` opts in, and never holds a workspace lock while a server answers.
 /// The servers are those of the tool bound to `ws` (see [`bind_write_owner`]); other sessions' are untouched.
 pub fn writethrough(ws: &Workspace, paths: &[(PathBuf, u8)], origin: WriteOrigin) -> String {
+    publish_commit(ws, paths, &[], origin).notes
+}
+
+/// [`writethrough`] that leaves the bytes of `exact` files alone and reports every file
+/// format-on-write rewrote, so the caller can describe the text that was finally saved.
+pub fn publish_commit(
+    ws: &Workspace,
+    paths: &[(PathBuf, u8)],
+    exact: &[PathBuf],
+    origin: WriteOrigin,
+) -> Published {
     if origin == WriteOrigin::Deferred {
-        return String::new();
+        return Published::default();
     }
     let Some(tool) = write_owner(ws) else {
-        return String::new();
+        return Published::default();
     };
     let owner = tool.session_id;
-    client::with_owner(owner, || writethrough_with(tool, ws, paths, origin))
+    client::with_owner(owner, || writethrough_with(tool, ws, paths, exact, origin))
 }
 
 fn writethrough_with(
     tool: Arc<LspTool>,
     ws: &Workspace,
     paths: &[(PathBuf, u8)],
+    exact: &[PathBuf],
     origin: WriteOrigin,
-) -> String {
+) -> Published {
     let mut clients: Vec<Arc<Client>> = lock(&tool.running)
         .values()
         .filter(|client| client.root() == ws.root() && client.is_alive())
@@ -167,6 +188,7 @@ fn writethrough_with(
         .collect();
     clients.sort_by(|a, b| a.name().cmp(b.name()));
     let mut output = String::new();
+    let mut formatted = Vec::new();
     if tool.start_on_write {
         start_for_changes(&tool, ws, &mut clients, paths, &mut output);
     }
@@ -187,17 +209,24 @@ fn writethrough_with(
 
     if tool.format_on_write && origin == WriteOrigin::Edit {
         for (path, kind) in paths {
-            if *kind == 3 {
+            if *kind == 3 || exact.contains(path) {
                 continue;
             }
-            if let Err(note) = format_on_write(&tool, ws, &clients, path) {
-                let _ = writeln!(output, "[LSP format {}] {note}", ws.rel(path));
+            match format_on_write(&tool, ws, &clients, path) {
+                Ok(Some(text)) => formatted.push((path.clone(), text)),
+                Ok(None) => {}
+                Err(note) => {
+                    let _ = writeln!(output, "[LSP format {}] {note}", ws.rel(path));
+                }
             }
         }
     }
     // The formatted commit's own publish is skipped: the enclosing edit diagnoses the final text.
     if !tool.diagnostics_on_write || origin == WriteOrigin::Formatted {
-        return output;
+        return Published {
+            notes: output,
+            formatted,
+        };
     }
     let mut errors = Vec::new();
     let mut resolved = 0;
@@ -252,7 +281,10 @@ fn writethrough_with(
         }
     }
     output.push_str(&new_errors_note(&errors, resolved, unknown_baseline));
-    output
+    Published {
+        notes: output,
+        formatted,
+    }
 }
 
 /// Longest an edit waits for a live server's diagnostics of the new text, pull request included.
@@ -505,13 +537,14 @@ fn start_for_changes(
 }
 
 /// Applies the first running server's whole-document formatting for `path` as a checkpointed
-/// transaction, then re-syncs the servers so their diagnostics see the formatted text.
+/// transaction, then re-syncs the servers so their diagnostics see the formatted text. Returns the
+/// saved text when formatting changed the file.
 fn format_on_write(
     tool: &LspTool,
     ws: &Workspace,
     clients: &[Arc<Client>],
     path: &Path,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let source = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let file = path.to_string_lossy();
     for client in clients {
@@ -528,18 +561,19 @@ fn format_on_write(
             continue;
         };
         if edits.is_empty() {
-            return Ok(String::new());
+            return Ok(None);
         }
         let snapshot = Snapshot::capture(ws)?;
         let value = json!({"changes": {text::uri_from_path(path): edits}});
         let plan = Plan::prepare(ws, client, &snapshot, &value)?;
-        let mut notes = plan
-            .commit_as(ws, &snapshot, WriteOrigin::Formatted)?
-            .join("\n");
-        notes.push_str(&synchronize_applied(tool, client, &plan, client.name()));
-        return Ok(notes);
+        plan.commit_as(ws, &snapshot, WriteOrigin::Formatted)?;
+        synchronize_applied(tool, client, &plan, client.name());
+        return Ok(plan
+            .updated(path)
+            .filter(|text| *text != source)
+            .map(str::to_owned));
     }
-    Ok(String::new())
+    Ok(None)
 }
 
 const DESCRIPTION: &str = "Code intelligence and refactoring from real language servers; startup, edits and commands need approval. \

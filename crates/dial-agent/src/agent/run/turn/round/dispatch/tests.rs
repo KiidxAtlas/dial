@@ -4,6 +4,31 @@ use crate::agent::run::turn::completion_tests::{completion_requests, connect, re
 use crate::agent::*;
 
 #[test]
+fn quick_research_rejects_parallel_expansion_and_bounds_attempts_in_the_same_batch() {
+    let server = llm::fake::serve(vec![
+        calls(&[
+            ("web_search", json!({"query":"docs","intent":"research"})),
+            ("web_search", json!({"query":"docs","intent":"quick"})),
+            ("web_search", json!({"query":"more","intent":"quick"})),
+        ]),
+        llm::fake::json(200, &json!({"total_slots":1})),
+        response("No external evidence available.", None),
+    ]);
+    with_agent(
+        "integrations=['web_search']\n[web]\nsearch_url='http://127.0.0.1:9/?q={query}'\n[compaction]\nenabled=false",
+        |agent| {
+            connect(agent, &server.url);
+            agent.turn("[Dial Research: Quick] Ask me before sharing any query or URL externally.\n\nCheck the docs", &mut NullUi).unwrap();
+            assert!(!agent.ask_before_web);
+        },
+    );
+    let requests = completion_requests(&server);
+    let followup = &requests[1];
+    assert!(tool_result(followup, "call-0").contains("single search"));
+    assert!(tool_result(followup, "call-2").contains("Search limit reached"));
+}
+
+#[test]
 fn custom_foreground_checks_record_real_failure_and_success_without_runner_names() {
     let server = llm::fake::serve(vec![
         response("", Some(("bash", json!({"command":"exit 7","check":true})))),

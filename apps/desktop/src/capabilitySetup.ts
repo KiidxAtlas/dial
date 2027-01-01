@@ -1,6 +1,25 @@
 import { reactive } from "vue";
 import { SETUP_CANCELLED, setupApi, snapshot, type Capability, type DoctorReport } from "./bridge";
 import { applySettingsChange } from "./engineTools";
+import type { Entry } from './types';
+
+/** Failure text can suggest an id, never a command. Only doctor supplies actionable recipes. */
+export function setupHints(entries: readonly Entry[]): string[] {
+  const ids = new Set<string>();
+  for (let i = entries.length - 1; i >= Math.max(0, entries.length - 64); i--) {
+    const entry = entries[i];
+    if (entry.kind === 'user') break;
+    const text = entry.kind === 'error' || entry.kind === 'notice' ? entry.message
+      : entry.kind === 'tool' && entry.state === 'failed' ? entry.output?.text : null;
+    if (!text) continue;
+    const excerpt = text.slice(0, 4096);
+    for (const match of excerpt.matchAll(/(?:^|[\s`'"(])(?:\/setup|dial setup)\s+([\w][\w:-]*)|\b([\w-]+)(?::| is)? (?:not installed|command not found)|command not found: ([\w-]+)/gi)) {
+      const id = (match[1] || match[2] || match[3]).toLowerCase();
+      ids.add(id === 'ffprobe' ? 'ffmpeg' : id);
+    }
+  }
+  return [...ids];
+}
 
 export const capabilitySetup = reactive({
   report: null as DoctorReport | null,

@@ -18,6 +18,11 @@ pub(crate) fn panel_event(update: super::Update) -> Option<serde_json::Value> {
         {
             e.body
         }
+        // The raw line can hold commands and program output; publish only known phases.
+        Update::Message(Message::Event(e)) if e.kind == "extension_progress" => {
+            let phase = crate::model::ExtensionProgress::phase(e.body["message"].as_str()?)?;
+            serde_json::json!({"event":"extension_progress", "phase":phase})
+        }
         Update::ConnectFailed(error) => serde_json::json!({"event":"failed", "message":error}),
         Update::Message(Message::Disconnected { .. }) => {
             serde_json::json!({"event":"failed", "message":"Provider setup disconnected."})
@@ -40,7 +45,7 @@ pub(crate) fn prepare(
     program: &Path,
     root: &Path,
     workspace: bool,
-    legacy: impl FnOnce() -> Launch,
+    legacy: impl FnOnce() -> Result<Launch, String>,
 ) -> Result<Launch, String> {
     let probe = crate::launcher::run_captured(
         crate::launcher::apply_shell_env(&mut Command::new(program))
@@ -73,7 +78,7 @@ pub(crate) fn prepare(
         && stderr.lines().next().map(str::trim_end)
             == Some("error: unexpected argument '--provider-admin' found")
     {
-        return Ok(legacy());
+        return legacy();
     }
     Err("Could not verify that the selected Dial engine supports provider setup. Check the engine in Settings → Updates.".into())
 }

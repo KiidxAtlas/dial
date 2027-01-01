@@ -26,31 +26,37 @@ fn outcome_receipts_keep_only_recognized_fields() {
 }
 
 #[test]
-fn long_running_tools_always_report_elapsed_time() {
+fn variable_duration_tools_report_even_quick_calls_except_compact_successes() {
     assert_eq!(
-        elapsed_note("eval", 0.42).as_deref(),
+        elapsed_note("eval", 0.42, false).as_deref(),
         Some("\n[elapsed 0.4s]")
     );
     assert_eq!(
-        elapsed_note("bash", 246.2).as_deref(),
+        elapsed_note("bash", 246.2, false).as_deref(),
         Some("\n[elapsed 4m06s]")
     );
+    assert_eq!(elapsed_note("bash", 4.99, true), None);
+    assert_eq!(
+        elapsed_note("bash", 5.0, true),
+        elapsed_note("bash", 5.0, false)
+    );
+    assert!(elapsed_note("bash", 5.0, true).is_some());
 }
 
 #[test]
 fn other_tools_report_elapsed_time_only_when_slow() {
-    assert_eq!(elapsed_note("read", 0.3), None);
-    assert_eq!(elapsed_note("grep", 4.9), None);
+    assert_eq!(elapsed_note("read", 0.3, false), None);
+    assert_eq!(elapsed_note("grep", 4.9, false), None);
     assert_eq!(
-        elapsed_note("grep", 12.0).as_deref(),
+        elapsed_note("grep", 12.0, false).as_deref(),
         Some("\n[elapsed 12s]")
     );
 }
 
 #[test]
 fn shared_or_unmeasured_results_carry_no_time() {
-    assert_eq!(elapsed_note("eval", 0.0), None);
-    assert_eq!(elapsed_note("eval", f64::NAN), None);
+    assert_eq!(elapsed_note("eval", 0.0, false), None);
+    assert_eq!(elapsed_note("eval", f64::NAN, false), None);
 }
 
 #[test]

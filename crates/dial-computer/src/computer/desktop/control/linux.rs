@@ -85,6 +85,22 @@ impl Drop for EscapeMonitor {
     }
 }
 
+fn raw_motion_delta(event: &x11rb::protocol::xinput::RawMotionEvent) -> (i64, i64) {
+    let mut values = event.axisvalues_raw.iter();
+    let mask = event.valuator_mask.first().copied().unwrap_or(0);
+    let dx = if mask & 1 != 0 {
+        values.next().map_or(0, |value| i64::from(value.integral))
+    } else {
+        0
+    };
+    let dy = if mask & 2 != 0 {
+        values.next().map_or(0, |value| i64::from(value.integral))
+    } else {
+        0
+    };
+    (dx, dy)
+}
+
 fn failed(error: impl std::fmt::Display) -> DesktopError {
     DesktopError::permission_denied(format!(
         "cannot monitor physical emergency Escape: {error}; no input was authorized"
@@ -214,7 +230,10 @@ impl X11 {
                     }
                     Ok(Some(Event::XinputRawMotion(event))) => {
                         match self.is_physical_device(event.sourceid, DeviceType::SLAVE_POINTER) {
-                            Some(true) => context.record_physical(false),
+                            Some(true) => {
+                                let (dx, dy) = raw_motion_delta(&event);
+                                context.record_motion_delta(dx, dy);
+                            }
                             Some(false) => {}
                             None => {
                                 context.emergency_cancel();

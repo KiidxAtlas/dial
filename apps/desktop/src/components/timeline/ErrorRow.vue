@@ -9,10 +9,9 @@ import { engineCall } from "../../engineTools";
 import { lastWorkingModel, retryWith } from "../../modelRetry";
 import { canCompact } from "../../sessionActions";
 import type { Entry, OpenSnapshot } from "../../types";
-import { localFailure, localFailureAdvice } from "../../setupState";
+import { localFailure, turnFailure } from "../../setupState";
 import { ui } from "../../ui";
 import FindText from "../FindText.vue";
-import Icon from "../Icon.vue";
 
 const props = defineProps<{
   snapshot: () => OpenSnapshot;
@@ -24,7 +23,7 @@ const props = defineProps<{
 }>();
 
 const localKind = computed(() => props.snapshot().model?.local ? localFailure(props.entry.message) : null);
-const advice = computed(() => localKind.value && localFailureAdvice(props.entry.message));
+const failure = computed(() => turnFailure(props.entry.message, !!props.snapshot().model?.local));
 /** A shorter prompt needs less memory, so both failures can be fixed from the context side. */
 const contextHelps = computed(() => localKind.value === "context" || localKind.value === "memory");
 const fallback = computed(() => props.last ? lastWorkingModel(props.snapshot()) : null);
@@ -56,74 +55,41 @@ function openLocalContextSettings() {
 
 <template>
   <div class="error">
-    <div class="error-body">
-      <span><strong>Error:</strong> <FindText v-if="match" :text="entry.message" :match="match" /><template v-else>{{ entry.message }}</template></span>
-      <p v-if="last && advice" class="error-advice">{{ advice.summary }} {{ advice.action }}</p>
-      <div v-if="last && (fallback || localKind)" class="error-actions">
-        <button v-if="contextHelps && canCompact(snapshot())" class="btn btn-secondary" @click="engine.compact(snapshot())">Compact</button>
-        <button v-if="contextHelps" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
-        <button v-if="localKind && localKind !== 'context' && snapshot().model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snapshot().turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
-        <button v-if="fallback" class="btn btn-secondary" :disabled="switching || snapshot().turnRunning" title="The last model that answered. The chat switches to it and sends the prompt again." @click="retryWithFallback">Switch to {{ fallback.label }} and retry</button>
-        <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Switch model</button>
-      </div>
+    <div class="error-head">
+      <strong>{{ failure.title }}</strong>
+      <CopyButton class="act copy-error" label="Copy error" :text="entry.message" />
     </div>
-    <CopyButton class="act copy-error" label="Copy error" :text="entry.message" />
-    <button v-if="last" class="btn btn-secondary retry" @click="engine.retryTurn(snapshot())">
-      <Icon name="refresh" :size="13" /> Retry
-    </button>
+    <p class="error-message"><FindText v-if="match" :text="entry.message" :match="match" /><template v-else>{{ entry.message }}</template></p>
+    <p v-if="last && failure.action">{{ failure.action }}</p>
+    <div v-if="last" class="error-actions">
+      <button class="btn btn-primary" @click="engine.retryTurn(snapshot())">Try again</button>
+      <button v-if="fallback" class="btn btn-secondary" :disabled="switching || snapshot().turnRunning" title="The last model that answered. The chat switches to it and sends the prompt again." @click="retryWithFallback">Switch to {{ fallback.label }} and retry</button>
+      <button class="btn btn-secondary" @click="ui.modelPickerOpen = true">Use another model</button>
+      <button v-if="contextHelps && canCompact(snapshot())" class="btn btn-secondary" @click="engine.compact(snapshot())">Compact</button>
+      <button v-if="contextHelps" class="btn btn-secondary" @click="openLocalContextSettings">Context settings</button>
+      <button v-if="localKind && localKind !== 'context' && snapshot().model?.managedLocal" class="btn btn-secondary" :disabled="restartingModel || snapshot().turnRunning" @click="restartLocalModel">{{ restartingModel ? 'Unloading…' : 'Unload / restart model' }}</button>
+    </div>
   </div>
 </template>
 
 <style scoped src="./rowParts.css"></style>
 <style scoped>
-.error-advice {
-  margin: 4px 0 0;
-}
-.error .copy-error {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  color: inherit;
-  opacity: 0.7;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.error .copy-error:hover {
-  opacity: 1;
-}
 .error {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-md);
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--danger) 9%, transparent);
-  color: var(--danger);
-  font-size: var(--text-ui);
-  white-space: pre-wrap;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent);
+  color: var(--text-muted);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
 }
-.error-body {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: var(--space-sm);
-}
-.error-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xs-sm);
-}
-.error span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  padding-top: var(--space-xxs);
-}
-.error .retry {
-  flex: none;
-  gap: var(--space-xs-sm);
-  user-select: none;
-  -webkit-user-select: none;
-}
+.error-head { display: flex; align-items: flex-start; gap: var(--space-sm); }
+.error-head strong { flex: 1; min-width: 0; font-size: var(--text-input); font-weight: 550; color: var(--text-strong); }
+.error p { margin: 4px 0 0; }
+.error-message { white-space: pre-wrap; }
+.copy-error { flex: none; margin: -2px -4px 0 0; user-select: none; -webkit-user-select: none; }
+.error-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: 14px; user-select: none; -webkit-user-select: none; }
 </style>

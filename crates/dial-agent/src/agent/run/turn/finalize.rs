@@ -90,6 +90,15 @@ impl Agent<'_> {
         });
         backend.set_usage_scope(usage);
         self.record_aux_request(backend, &reply, started);
+        let mut review = json!({"messages":request.messages});
+        if let Ok(reply) = &reply {
+            review["reasoning"] = json!(reply.reasoning);
+            review["reply"] = json!(reply.text);
+            review["usage"] = json!({
+                "input":reply.prompt_tokens, "output":reply.completion_tokens,
+                "cache_read":reply.cached_prompt_tokens, "cache_write":reply.cache_creation_tokens
+            });
+        }
         let verdict = reply
             .map_err(|error| format!("{error:#}"))
             .and_then(|reply| crate::agent::verify::result_review::parse(&reply.text));
@@ -98,6 +107,10 @@ impl Agent<'_> {
             Ok(Some(finding)) => ("error_reported", json!(finding)),
             Err(error) => ("skipped", json!(error)),
         };
+        review["status"] = json!(status);
+        review["detail"] = detail.clone();
+        review["seconds"] = json!(started.elapsed().as_secs_f64());
+        ui.result_review(&review);
         self.record(
             step,
             "result_review",

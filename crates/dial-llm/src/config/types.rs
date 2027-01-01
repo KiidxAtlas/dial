@@ -32,12 +32,26 @@ pub use recovery::*;
 pub use verification::*;
 pub use workflow::*;
 
-/// `[skills]`: skill registries. No registry is built in; nothing is contacted until one is configured.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Default maximum skills named in one `Skill hint:` line.
+pub const DEFAULT_MAX_HINT_SKILLS: usize = 3;
+
+/// `[skills]`: skill registries and hint limits. No registry is built in; nothing is contacted until one is configured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SkillsConfig {
     /// Registry name → index URL (`https://` or `file://`). Used by `/skills install <name>/<skill>` and search.
     pub registries: BTreeMap<String, String>,
+    /// Most enabled skills named in one `Skill hint:` line; `0` disables skill hints.
+    pub max_hints: usize,
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        Self {
+            registries: BTreeMap::new(),
+            max_hints: DEFAULT_MAX_HINT_SKILLS,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +126,7 @@ pub struct Config {
     pub codebase: CodebaseConfig,
     pub assistance: AssistanceConfig,
     pub efficiency: EfficiencyConfig,
+    pub habits: HabitsConfig,
     pub steering: config::steering::Config,
     /// `[weights]`: the local model weight inspection and edits act on.
     pub weights: config::weights::Config,
@@ -286,6 +301,7 @@ impl Default for Config {
             codebase: CodebaseConfig::default(),
             assistance: AssistanceConfig::default(),
             efficiency: EfficiencyConfig::default(),
+            habits: HabitsConfig::default(),
             steering: config::steering::Config::default(),
             weights: config::weights::Config::default(),
             message_routing: config::message_routing::Config::default(),

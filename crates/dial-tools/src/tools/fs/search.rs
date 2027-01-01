@@ -16,7 +16,7 @@ use crate::tools::{MAX_LIST, Workspace, io_message, opt_bool, opt_str, opt_u64, 
 use anyhow::Result;
 use ast_grep_core::Language as _;
 use regex::bytes::{Regex, RegexBuilder};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read as _;
@@ -1348,6 +1348,102 @@ struct RowUpgrade {
     full: String,
 }
 
+/// A paginated page whose edit witnesses and excerpts are not published yet. A page the caller
+/// discards must leave no trace: the model may only edit rows it was actually shown.
+struct FinishedPage {
+    state: GrepState,
+    footer: String,
+    replacement: Option<(String, RowUpgrade)>,
+    /// Pagination or context rows were cut to fit the page.
+    truncated: bool,
+}
+
+impl FinishedPage {
+    /// Upper bound of the published page before `trailing` notes and optional excerpts.
+    fn len(&self) -> usize {
+        self.state.out.len()
+            + self.footer.len()
+            + self.replacement.as_ref().map_or(0, |(header, row)| {
+                header.len() + row.full.len() - (row.end - row.start)
+            })
+            + GREP_WITNESS_WARNING.len()
+            + if self.state.preview {
+                preview::RESERVE
+            } else {
+                0
+            }
+    }
+
+    /// Records edit witnesses for exactly the rows this page shows and renders it, with
+    /// `trailing` notes last. Also returns the file holding the focused line.
+    fn publish(self, ws: &Workspace, trailing: &str) -> (String, Option<GrepFile>) {
+        let Self {
+            mut state,
+            footer,
+            replacement,
+            ..
+        } = self;
+        let returned_body = state.out.len();
+        if state.out.is_empty() {
+            state
+                .out
+                .push_str(&empty_body(state.oversized, state.unreadable));
+        }
+        let mut witness_failed = false;
+        for file in &state.files {
+            let Some(source) = &file.source else { continue };
+            let mut numbers: Vec<_> = file
+                .rows
+                .iter()
+                .filter(|row| row.end <= returned_body)
+                .map(|row| row.number)
+                .collect();
+            if numbers.is_empty() {
+                continue;
+            }
+            numbers.sort_unstable();
+            numbers.dedup();
+            let mut ranges: Vec<(usize, usize)> = Vec::new();
+            for number in numbers {
+                if let Some(last) = ranges.last_mut().filter(|last| number == last.1 + 1) {
+                    last.1 = number;
+                } else {
+                    ranges.push((number, number));
+                }
+            }
+            if ws
+                .record_search_witnesses(&file.path, source, &ranges)
+                .is_err()
+            {
+                witness_failed = true;
+            }
+        }
+        if let Some((header, row)) = replacement {
+            state.out.replace_range(row.start..row.end, &row.full);
+            state.out.insert_str(0, &header);
+        }
+        let returned_body = state.out.len();
+        if witness_failed {
+            state.out.push_str(GREP_WITNESS_WARNING);
+        }
+        state.out.push_str(&footer);
+        if state.preview {
+            let excerpts =
+                preview::render(ws, &state.files, &state.out, returned_body, trailing.len());
+            state.out.push_str(&excerpts);
+        }
+        state.out.push_str(trailing);
+        let focused = state.focus_line.and_then(|line| {
+            state
+                .page_matches
+                .iter()
+                .find(|m| m.number == line)
+                .map(|m| state.files.swap_remove(m.file))
+        });
+        (state.out, focused)
+    }
+}
+
 /// What became of one match: shown on the page, held back (skipped or past its file's cap), or
 /// the page must stop and resume at it.
 enum Emitted {
@@ -2075,7 +2171,7 @@ impl GrepState {
         mut next: Option<(PathBuf, usize)>,
         walk_coverage: &str,
         walk_complete: bool,
-    ) -> Result<(String, Option<GrepFile>), String> {
+    ) -> Result<FinishedPage, String> {
         let too_large = || {
             "grep result and continuation exceed 48 KiB; narrow the scope or context".to_string()
         };
@@ -2224,116 +2320,17 @@ impl GrepState {
                 replacement = Some((header, row));
             }
         }
-        let returned_body = self.out.len();
-        if self.out.is_empty() {
-            self.out
-                .push_str(&empty_body(self.oversized, self.unreadable));
-        }
-        // Footer validation and all row removals precede any witness publication.
-        // The fixed warning reserve cannot evict a row after it has been recorded.
-        let mut witness_failed = false;
-        for file in &self.files {
-            let Some(source) = &file.source else { continue };
-            let mut numbers: Vec<_> = file
-                .rows
-                .iter()
-                .filter(|row| row.end <= returned_body)
-                .map(|row| row.number)
-                .collect();
-            if numbers.is_empty() {
-                continue;
-            }
-            numbers.sort_unstable();
-            numbers.dedup();
-            let mut ranges: Vec<(usize, usize)> = Vec::new();
-            for number in numbers {
-                if let Some(last) = ranges.last_mut().filter(|last| number == last.1 + 1) {
-                    last.1 = number;
-                } else {
-                    ranges.push((number, number));
-                }
-            }
-            if ws
-                .record_search_witnesses(&file.path, source, &ranges)
-                .is_err()
-            {
-                witness_failed = true;
-            }
-        }
-        if let Some((header, row)) = replacement {
-            self.out.replace_range(row.start..row.end, &row.full);
-            self.out.insert_str(0, &header);
-        }
-        let returned_body = self.out.len();
-        if witness_failed {
-            self.out.push_str(GREP_WITNESS_WARNING);
-        }
-        self.out.push_str(&footer);
-        if self.preview {
-            let excerpts = preview::render(ws, &self.files, &self.out, returned_body);
-            self.out.push_str(&excerpts);
-        }
-        // Pass the selected snapshot along without publishing extra witnesses until the
-        // caller has accepted this page (including the optional auto-context rerender).
-        let focused = self.focus_line.and_then(|line| {
-            self.page_matches
-                .iter()
-                .find(|m| m.number == line)
-                .map(|m| self.files.swap_remove(m.file))
-        });
-        Ok((self.out, focused))
+        let truncated = next.is_some() || self.context_capped > 0;
+        Ok(FinishedPage {
+            state: self,
+            footer,
+            replacement,
+            truncated,
+        })
     }
 }
 
 pub(in crate::tools) fn grep_tool(ws: &Workspace, args: &Value) -> Result<String, String> {
-    let found = grep_tool_once(ws, args)?;
-    // Workspace searches add auto-context in-process from the already-matched files inside
-    // `grep_with_workers` without walking the repository a second time. Retain the fallback
-    // only for single-resource `ssh://` / `artifact://` greps that return early from `grep_text`.
-    let single_remote = args
-        .get("path")
-        .and_then(Value::as_str)
-        .is_some_and(|path| path.starts_with("ssh://") || path.starts_with("artifact://"));
-    let auto = single_remote
-        && args.get("context").is_none_or(Value::is_null)
-        && matches!(args["output"].as_str(), None | Some("lines"))
-        && args["ast"] != true
-        && args["multiline"] != true
-        && args["invert"] != true
-        && args.get("cursor").is_none_or(Value::is_null);
-    if !auto {
-        return Ok(found);
-    }
-    let matches = found
-        .split_once("[coverage: results=")
-        .and_then(|(_, rest)| {
-            rest.split(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse::<usize>()
-                .ok()
-        })
-        .or_else(|| {
-            (!found.starts_with("no matches") && !found.contains("[results capped;")).then(|| {
-                found
-                    .lines()
-                    .filter(|line| !line.is_empty() && !line.starts_with('['))
-                    .count()
-            })
-        });
-    if !matches.is_some_and(|n| (1..=GREP_AUTO_CONTEXT_MATCHES).contains(&n)) {
-        return Ok(found);
-    }
-    let mut with_context = args.clone();
-    with_context["context"] = json!(GREP_AUTO_CONTEXT);
-    match grep_tool_once(ws, &with_context) {
-        Ok(text) => Ok(format!(
-            "{text}[context={GREP_AUTO_CONTEXT} added for a small result; pass context=0 for bare lines]\n"
-        )),
-        Err(_) => Ok(found),
-    }
-}
-
-fn grep_tool_once(ws: &Workspace, args: &Value) -> Result<String, String> {
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(MAX_GREP_WORKERS);
@@ -2465,10 +2462,20 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         if max == 0 {
             return Err(format!("limit must be 1..={MAX_GREP_MATCHES}"));
         }
-        let context = opt_u64(args, "context")?
-            .unwrap_or(0)
-            .min(MAX_GREP_CONTEXT as u64) as usize;
-        let mut out = grep_text(&text, path, &matcher, invert, skip, max, context);
+        let context = opt_u64(args, "context")?.map(|n| n.min(MAX_GREP_CONTEXT as u64) as usize);
+        let mode = OutputMode::parse(args)?;
+        let page = TextPage {
+            path,
+            matcher: &matcher,
+            invert,
+            skip,
+            max,
+        };
+        let mut out = if mode == OutputMode::Lines {
+            page.lines(&text, context)
+        } else {
+            page.summary(ws, &text, mode)?
+        };
         if preview {
             out.push_str(preview::UNAVAILABLE);
         }
@@ -2732,29 +2739,16 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
             ctx_state.oversized = state.oversized;
             ctx_state.binary = state.binary;
             ctx_state.bytes = state.bytes;
-            let resolved_note = resolved.note();
-            let clamped = clamped_note(args).unwrap_or_default();
-            let auto_note = format!(
-                "[context={GREP_AUTO_CONTEXT} added for a small result; pass context=0 for bare lines]\n"
+            let trailing = format!(
+                "{}{}[context={GREP_AUTO_CONTEXT} added for a small result; pass context=0 for bare lines]\n",
+                resolved.note(),
+                clamped_note(args)?
             );
             ctx_state
                 .finish(ws, None, &coverage, complete)
                 .ok()
-                .filter(|(text, _)| {
-                    !text.contains("\"next_cursor\":")
-                        && !text.contains("next_cursor=")
-                        && !text.contains("output size limit")
-                        && !text.contains("context_rows_capped=")
-                        && !text.contains("context lines omitted")
-                        && text.len() + resolved_note.len() + clamped.len() + auto_note.len()
-                            <= MAX_GREP_OUTPUT
-                })
-                .map(|(mut text, focused)| {
-                    text.push_str(&resolved_note);
-                    text.push_str(&clamped);
-                    text.push_str(&auto_note);
-                    (text, focused)
-                })
+                .filter(|page| !page.truncated && page.len() + trailing.len() <= MAX_GREP_OUTPUT)
+                .map(|page| page.publish(ws, &trailing))
         } else {
             None
         }
@@ -2774,18 +2768,19 @@ fn grep_with_workers(ws: &Workspace, args: &Value, workers: usize) -> Result<Str
         }
         (page, focused)
     } else {
-        let (mut page, focused) = if mode == OutputMode::Lines {
-            state.finish(ws, next, &coverage, complete)?
+        let trailing = format!("{}{}", resolved.note(), clamped_note(args)?);
+        if mode == OutputMode::Lines {
+            state
+                .finish(ws, next, &coverage, complete)?
+                .publish(ws, &trailing)
         } else {
             let mut page = state.finish_summary(ws, next, &coverage, complete)?;
             if preview {
                 page.push_str(preview::UNAVAILABLE);
             }
+            page.push_str(&trailing);
             (page, None)
-        };
-        page.push_str(&resolved.note());
-        page.push_str(&clamped_note(args)?);
-        (page, focused)
+        }
     };
     if let Some(line) = focus_line {
         preview::append_focused(ws, focused.as_ref(), line, &mut page);
@@ -2816,76 +2811,124 @@ fn clamped_note(args: &Value) -> Result<String, String> {
     Ok(note)
 }
 
-/// Line matches in one retained or remote text, in the row format of a file search: matches are
-/// `path:line:text`, context rows `path-line-text`, and `--` separates non-adjacent groups.
-fn grep_text(
-    text: &str,
-    path: &str,
-    matcher: &Regex,
+/// A search of one retained or remote text, whose body was fetched once by the caller.
+struct TextPage<'a> {
+    path: &'a str,
+    matcher: &'a Regex,
     invert: bool,
     skip: usize,
     max: usize,
-    context: usize,
-) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut hits = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| matcher.is_match(line.as_bytes()) != invert)
-        .map(|(index, _)| index)
-        .skip(skip);
-    let page: Vec<usize> = hits.by_ref().take(max).collect();
-    let mut capped = hits.next().is_some();
-    let mut shown = page.len();
-    let mut out = String::new();
-    // The last line already written, so overlapping context is never repeated.
-    let mut written: Option<usize> = None;
-    let context_rows = |out: &mut String, from: usize, to: usize| {
-        for (index, line) in lines.iter().enumerate().take(to).skip(from) {
-            out.push_str(&format!("{path}-{}-{line}\n", index + 1));
+}
+
+impl TextPage<'_> {
+    /// Matching rows. Like a workspace search, a small complete first page without an explicit
+    /// `context` gains a few lines around each match.
+    fn lines(&self, text: &str, context: Option<usize>) -> String {
+        let (found, matches, capped) = self.render(text, context.unwrap_or(0));
+        if context.is_some()
+            || self.invert
+            || self.skip > 0
+            || capped
+            || !(1..=GREP_AUTO_CONTEXT_MATCHES).contains(&matches)
+        {
+            return found;
         }
-    };
-    for (position, &hit) in page.iter().enumerate() {
-        let from = hit
-            .saturating_sub(context)
-            .max(written.map_or(0, |line| line + 1));
-        if context > 0 && written.is_some_and(|line| from > line + 1) {
-            out.push_str("--\n");
+        let (mut expanded, _, capped) = self.render(text, GREP_AUTO_CONTEXT);
+        if capped {
+            return found;
         }
-        let before_len = out.len();
-        context_rows(&mut out, from, hit);
-        out.push_str(&format!("{path}:{}:{}\n", hit + 1, lines[hit]));
-        // Context after a match stops before the next match, which is written as its own row.
-        let until = (hit + context)
-            .min(lines.len() - 1)
-            .min(page.get(position + 1).map_or(usize::MAX, |next| next - 1));
-        context_rows(&mut out, hit + 1, until + 1);
-        written = Some(until.max(hit));
-        if out.len() >= MAX_GREP_OUTPUT {
-            if before_len > 0 && position > 0 {
-                // Keep all complete rows prior to this match so cursor resumes cleanly on this hit.
-                out.truncate(before_len);
-                shown = position;
-            } else {
-                let end = out.floor_char_boundary(MAX_GREP_OUTPUT);
-                let cut = out[..end].rfind('\n').map_or(end, |nl| nl + 1);
-                out.truncate(cut);
-                shown = position + 1;
-            }
-            out.push_str("[output capped]\n");
-            capped = true;
-            break;
-        }
-    }
-    if page.is_empty() {
-        out.push_str("no matches\n");
-    } else if capped {
-        out.push_str(&format!(
-            "[results capped; continue with cursor=\"{}\"]\n",
-            skip + shown
+        expanded.push_str(&format!(
+            "[context={GREP_AUTO_CONTEXT} added for a small result; pass context=0 for bare lines]\n"
         ));
+        expanded
     }
-    out
+
+    /// `output="files"` or `"count"` for the one resource searched.
+    fn summary(&self, ws: &Workspace, text: &str, mode: OutputMode) -> Result<String, String> {
+        if self.skip > 0 {
+            return Err("cursor does not apply: a summary of one resource is a single page".into());
+        }
+        let matches = text
+            .lines()
+            .filter(|line| self.matcher.is_match(line.as_bytes()) != self.invert)
+            .count();
+        let noun = if matches == 1 { "match" } else { "matches" };
+        let body = match mode {
+            _ if matches == 0 => "no matches\n".to_owned(),
+            OutputMode::Count => format!("{matches} {noun} in 1 file\n"),
+            _ => format!("{} ({matches} {noun})\n", self.path),
+        };
+        let coverage = format!(
+            "files={}; matches={matches}; whole resource searched",
+            usize::from(matches > 0)
+        );
+        Ok(body + &page_footer(ws, None, 0, &coverage)?)
+    }
+
+    /// Matches are `path:line:text`, context rows `path-line-text`, and `--` separates
+    /// non-adjacent groups. Also returns the matches selected and whether any were left out.
+    fn render(&self, text: &str, context: usize) -> (String, usize, bool) {
+        let path = self.path;
+        let lines: Vec<&str> = text.lines().collect();
+        let mut hits = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| self.matcher.is_match(line.as_bytes()) != self.invert)
+            .map(|(index, _)| index)
+            .skip(self.skip);
+        let page: Vec<usize> = hits.by_ref().take(self.max).collect();
+        let mut capped = hits.next().is_some();
+        let mut shown = page.len();
+        let mut out = String::new();
+        // The last line already written, so overlapping context is never repeated.
+        let mut written: Option<usize> = None;
+        let context_rows = |out: &mut String, from: usize, to: usize| {
+            for (index, line) in lines.iter().enumerate().take(to).skip(from) {
+                out.push_str(&format!("{path}-{}-{line}\n", index + 1));
+            }
+        };
+        for (position, &hit) in page.iter().enumerate() {
+            let from = hit
+                .saturating_sub(context)
+                .max(written.map_or(0, |line| line + 1));
+            if context > 0 && written.is_some_and(|line| from > line + 1) {
+                out.push_str("--\n");
+            }
+            let before_len = out.len();
+            context_rows(&mut out, from, hit);
+            out.push_str(&format!("{path}:{}:{}\n", hit + 1, lines[hit]));
+            // Context after a match stops before the next match, which is written as its own row.
+            let until = (hit + context)
+                .min(lines.len() - 1)
+                .min(page.get(position + 1).map_or(usize::MAX, |next| next - 1));
+            context_rows(&mut out, hit + 1, until + 1);
+            written = Some(until.max(hit));
+            if out.len() >= MAX_GREP_OUTPUT {
+                if before_len > 0 && position > 0 {
+                    // Keep all complete rows prior to this match so cursor resumes cleanly on this hit.
+                    out.truncate(before_len);
+                    shown = position;
+                } else {
+                    let end = out.floor_char_boundary(MAX_GREP_OUTPUT);
+                    let cut = out[..end].rfind('\n').map_or(end, |nl| nl + 1);
+                    out.truncate(cut);
+                    shown = position + 1;
+                }
+                out.push_str("[output capped]\n");
+                capped = true;
+                break;
+            }
+        }
+        if page.is_empty() {
+            out.push_str("no matches\n");
+        } else if capped {
+            out.push_str(&format!(
+                "[results capped; continue with cursor=\"{}\"]\n",
+                self.skip + shown
+            ));
+        }
+        (out, page.len(), capped)
+    }
 }
 
 /// Largest retained artifact `grep` loads whole.

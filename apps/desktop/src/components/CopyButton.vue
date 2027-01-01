@@ -4,7 +4,7 @@ import { onBeforeUnmount, ref } from 'vue';
 import { copyText } from '../sessionActions';
 import Icon from './Icon.vue';
 
-const props = defineProps<{ text: string; label: string }>();
+const props = defineProps<{ text: string; label: string; /** Words beside or instead of the icon. */ words?: string }>();
 const copied = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 async function copy() {
@@ -18,7 +18,8 @@ onBeforeUnmount(() => clearTimeout(timer));
 
 <template>
   <button type="button" :title="copied ? 'Copied' : label" :aria-label="label" @click="copy">
-    <Icon :name="copied ? 'check' : 'copy'" :size="14" />
+    <template v-if="words">{{ copied ? 'Copied' : words }}</template>
+    <Icon v-else :name="copied ? 'check' : 'copy'" :size="14" />
     <span class="sr-only" role="status">{{ copied ? 'Copied' : '' }}</span>
   </button>
 </template>

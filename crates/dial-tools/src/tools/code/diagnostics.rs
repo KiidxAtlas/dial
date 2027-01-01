@@ -299,8 +299,21 @@ pub fn printed_sources(
     command: &str,
     printed: &str,
     budget: usize,
-    mut allowed: impl FnMut(&str) -> bool,
+    allowed: impl FnMut(&str) -> bool,
 ) -> Option<String> {
+    printed_source_sections(ws, base, command, printed, budget, allowed).map(|(view, _)| view)
+}
+
+/// Byte ranges isolate native reads from arbitrary `echo` separators. Publish them only
+/// after the entire view succeeds, so failed batches never confer visible coverage.
+pub fn printed_source_sections(
+    ws: &crate::tools::Workspace,
+    base: &Path,
+    command: &str,
+    printed: &str,
+    budget: usize,
+    mut allowed: impl FnMut(&str) -> bool,
+) -> Option<(String, Vec<std::ops::Range<usize>>)> {
     use crate::tools::exec::bash_interceptor::{self, Printed};
     let parts = bash_interceptor::printed(command)?;
     if parts.len() > 2 * PRINTED_SOURCES {
@@ -342,6 +355,7 @@ pub fn printed_sources(
     }
     let mut sources = sources.into_iter();
     let mut view = String::new();
+    let mut sections = Vec::new();
     for part in &parts {
         if !view.is_empty() && !view.ends_with('\n') {
             view.push('\n');
@@ -350,6 +364,7 @@ pub fn printed_sources(
             Printed::Text(text) => view.push_str(text),
             Printed::Source(_) => {
                 let lines = sources.next()?;
+                let start = view.len();
                 view.push_str(
                     &crate::tools::edit::hashline::read_focused_navigation(
                         ws,
@@ -361,10 +376,11 @@ pub fn printed_sources(
                     )
                     .ok()?,
                 );
+                sections.push(start..view.len());
             }
         }
     }
-    Some(view)
+    Some((view, sections))
 }
 
 impl PrintedLines {

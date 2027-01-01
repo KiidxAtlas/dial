@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 
-use super::error::{CoreResult, DesktopError};
+use crate::computer::desktop::error::{CoreResult, DesktopError};
 
 /// Owns a private helper directory and removes it after its process is reaped.
 pub(crate) struct HelperDirectory(PathBuf);

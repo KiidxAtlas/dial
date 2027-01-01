@@ -527,6 +527,12 @@ impl Libei {
             PointerEvent::Click {
                 modifiers, button, ..
             }
+            | PointerEvent::MouseDown {
+                modifiers, button, ..
+            }
+            | PointerEvent::MouseUp {
+                modifiers, button, ..
+            }
             | PointerEvent::Drag {
                 modifiers, button, ..
             } => (
@@ -570,6 +576,8 @@ impl Libei {
                     && match &event {
                         PointerEvent::Click { x, y, .. }
                         | PointerEvent::Hold { x, y, .. }
+                        | PointerEvent::MouseDown { x, y, .. }
+                        | PointerEvent::MouseUp { x, y, .. }
                         | PointerEvent::Move { x, y }
                         | PointerEvent::Scroll { x, y, .. } => {
                             device_contains(&device.device, *x, *y)
@@ -728,6 +736,26 @@ impl Libei {
                             time = Self::timestamp()?.max(time);
                             move_to(x, y, &mut time)
                         })?;
+                    }
+                }
+                PointerEvent::MouseDown { x, y, .. } => {
+                    move_to(x, y, &mut time)?;
+                    if let (Some(code), Some(interface)) = (button, &button_interface) {
+                        control::check()?;
+                        interface.button(code, ei::button::ButtonState::Press);
+                        device.device.device().frame(serial, time);
+                        time = time.saturating_add(1);
+                        self.flush()?;
+                    }
+                }
+                PointerEvent::MouseUp { x, y, .. } => {
+                    move_to(x, y, &mut time)?;
+                    if let (Some(code), Some(interface)) = (button, &button_interface) {
+                        control::check()?;
+                        interface.button(code, ei::button::ButtonState::Released);
+                        device.device.device().frame(serial, time);
+                        time = time.saturating_add(1);
+                        self.flush()?;
                     }
                 }
             }

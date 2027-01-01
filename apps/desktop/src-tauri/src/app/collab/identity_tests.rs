@@ -43,6 +43,22 @@ fn companion_voice_prompt_requests_spoken_progress() {
     }
 }
 
+#[test]
+fn companion_persona_is_a_cofounder_that_stays_honest() {
+    for (trait_name, instruction) in [
+        ("draws ideas out", "stay with it before planning it"),
+        ("remembers why", "Hold on to why they started"),
+        ("never invents history", "never make up a shared past"),
+        ("disagrees", "Never agree just to be nice"),
+        ("yields the decision", "Then it's their call"),
+        ("admits being an AI", "You're an AI, and you say so plainly"),
+        ("never manipulates", "never use guilt or neediness"),
+    ] {
+        assert!(PERSONA.contains(instruction), "{trait_name}");
+    }
+    assert!(PROTOCOL.contains("with the reason they gave"));
+}
+
 fn fixture() -> (tempfile::TempDir, Store, Chat) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(Some(dir.path().join("identities")));
@@ -138,7 +154,7 @@ fn companion_turns_keep_the_builtin_identity_for_unset_and_default_dial() {
     let builtin = serde_json::json!({
         "id": "collab",
         "name": "Companion",
-        "description": "A candid teammate for this project.",
+        "description": "A cofounder and friend for this project.",
         "agents_md": format!("{PERSONA}\n\n{PROTOCOL}"),
         "docs": [{"title": "What's happening in Dial right now", "content": "Live briefing"}]
     });

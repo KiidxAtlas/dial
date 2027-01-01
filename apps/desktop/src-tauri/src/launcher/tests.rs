@@ -11,6 +11,25 @@ fn write_engine(dir: &Path) {
 }
 
 #[test]
+fn media_fallback_preserves_user_path_and_shell_reload() {
+    let bin = Path::new("media tools");
+    let mut vars = vec![];
+    append_media_path(&mut vars, bin, Some("system".into()));
+    for first in ["system", "reloaded"] {
+        if first == "reloaded" {
+            vars[0].1 = Some(first.into());
+        }
+        append_media_path(&mut vars, bin, Some("old".into()));
+        assert_eq!(vars.len(), 1);
+        assert_eq!(vars[0].0, "PATH");
+        assert_eq!(
+            std::env::split_paths(vars[0].1.as_ref().unwrap()).collect::<Vec<_>>(),
+            [Path::new(first), bin]
+        );
+    }
+}
+
+#[test]
 fn programs_started_from_an_appimage_do_not_inherit_its_private_runtime() {
     let env = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
         pairs

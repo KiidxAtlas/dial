@@ -165,7 +165,7 @@ const IMAGE_MODELS: &[(&str, &str)] = &[
     ("flux-schnell", "FLUX Schnell"),
 ];
 
-/// Web search backends `web.search_provider` names in its description.
+/// Search providers for engines that do not list their own.
 const SEARCH_PROVIDERS: &[(&str, &str)] = &[
     ("auto", "Automatic"),
     ("brave", "Brave"),
@@ -292,6 +292,10 @@ fn control(entry: &Value) -> Control {
         }
         _ if key == "web.search_provider" => Control::Select {
             options: typed_choices()
+                .or_else(|| {
+                    Some(choices(&c["suggestions"], &Value::Null))
+                        .filter(|listed| !listed.is_empty())
+                })
                 .unwrap_or_else(|| SEARCH_PROVIDERS.iter().map(|(v, l)| choice(v, l)).collect()),
         },
         // Image models are not chat models: offer the ones the engine documents, by provider.

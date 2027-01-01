@@ -36,7 +36,7 @@ const LONG = 150;
         <span v-if="comparison" class="comparison" :class="{ modified }">{{ comparison }}</span>
         <i v-else-if="modified" class="s-dot" role="img" aria-label="Changed from the default" title="Changed from the default" />
         <span v-if="restart" class="s-tag" title="Takes effect the next time Dial starts">Restart</span>
-        <span v-if="badge" class="s-tag scope" :title="badge.title">{{ badge.label }}</span>
+        <span v-if="badge" class="s-tag" :title="badge.title">{{ badge.label }}</span>
         <span v-if="status" class="s-tag" :class="status.kind" role="status">{{ status.text }}</span>
         <button
           v-if="modified || resetTitle"
@@ -112,10 +112,6 @@ const LONG = 150;
   color: var(--text);
 }
 .found-on { font-size: var(--text-xs); }
-.s-tag.scope {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-}
 .s-desc { overflow-wrap: anywhere; }
 .s-desc.clamp {
   display: -webkit-box;

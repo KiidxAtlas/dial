@@ -32,7 +32,7 @@ When the input is empty and idle, Dial may offer the next prompt as placeholder 
 
 Excluded entries and skipped binary files are reported separately; a complete search can still have exclusions. Raw tool IDs with known actions use the same wording as approvals. Specific actions such as “Wait for” keep their labels.
 
-Opening reasoning keeps it visible when a tool run absorbs it. Turn summaries show **No checks recorded** without requiring expansion.
+Opening reasoning keeps it visible when a tool run absorbs it. A turn that changed files without running a check shows **Not tested** under its answer when you point at it or reach it with the keyboard. **Copy** and **Undo files** are always shown there. Save, Quote, Regenerate, Read aloud, **Review** and **Details** appear the same way as **Not tested**, and stay visible on touch screens.
 
 ## Video attachments in Desktop
 

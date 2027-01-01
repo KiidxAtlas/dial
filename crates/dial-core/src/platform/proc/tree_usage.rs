@@ -32,6 +32,27 @@ pub fn tree_usage(root: u32) -> Option<TreeUsage> {
     (!usage.processes.is_empty()).then_some(usage)
 }
 
+/// Descendants of the live process `root` that left its process group but not its session, as
+/// `timeout` and job-control shells arrange for their children. A process that started its own
+/// session detached on purpose and is not included. Read this before signalling `root`: once it
+/// exits, its children are reparented and can no longer be found.
+#[cfg(unix)]
+pub fn regrouped_descendants(root: u32) -> Vec<super::procinfo::ProcId> {
+    // SAFETY: getsid only reads process state.
+    let session = |pid: u32| i32::try_from(pid).map_or(-1, |pid| unsafe { libc::getsid(pid) });
+    let owner = session(root);
+    if root <= 1 || owner < 0 {
+        return Vec::new();
+    }
+    let entries = imp::entries().unwrap_or_default();
+    let members = members(root, &entries);
+    entries
+        .iter()
+        .filter(|e| members.contains(&e.pid) && e.group != root && session(e.pid) == owner)
+        .filter_map(|e| super::procinfo::ProcId::of(i32::try_from(e.pid).ok()?))
+        .collect()
+}
+
 #[derive(Clone, Debug, Default)]
 struct Entry {
     pid: u32,

@@ -51,7 +51,7 @@ const broken = computed(() => ['failed', 'crashed', 'unverified'].includes(state
   <article v-if="!current" class="past">
     <Icon :name="plan ? 'check' : TONE[firmware!.state] === 'bad' ? 'cross' : 'check'" :size="13" />
     <span>{{ plan ? `Wiring: ${plan.title}` : firmware!.text }}</span>
-    <button v-if="plan" class="link" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide' : `${total} ${total === 1 ? 'wire' : 'wires'}` }}</button>
+    <button v-if="plan" class="s-link" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide' : `${total} ${total === 1 ? 'wire' : 'wires'}` }}</button>
     <ul v-if="plan && listed"><li v-for="(w, i) in plan.wires" :key="i">{{ w.part }} → {{ pinName(w.pin) }}<template v-if="w.via"> via {{ w.via }}</template></li></ul>
   </article>
 
@@ -71,17 +71,17 @@ const broken = computed(() => ['failed', 'crashed', 'unverified'].includes(state
         <button v-if="wire" class="primary" @click="at++">{{ at + 1 === total ? 'Connected' : 'Connected, next wire' }}</button>
         <button v-else class="primary" :disabled="sending || queued" @click="send(wiredMessage(plan))">{{ queued ? 'Dial continues after this turn' : 'It’s plugged in, carry on' }}</button>
         <button v-if="at > 0" @click="at--">Back</button>
-        <button class="link" @click="help">I’m stuck</button>
+        <button class="s-link" @click="help">I’m stuck</button>
       </div>
     </template>
-    <button class="link all" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide all wires' : 'Show all wires' }}</button>
+    <button class="s-link all" :aria-expanded="listed" @click="listed = !listed">{{ listed ? 'Hide all wires' : 'Show all wires' }}</button>
     <ol v-if="listed" class="all-wires"><li v-for="(w, i) in plan.wires" :key="i" :class="{ done: wired || i < at }"><span>{{ w.part }}<template v-if="w.via"> via {{ w.via }}</template></span><code>{{ pinName(w.pin) }}</code></li></ol>
   </article>
 
   <article v-else-if="firmware" class="card" :class="TONE[state]" aria-label="Board firmware">
     <header>
       <strong role="status"><i v-if="TONE[state] === 'busy'" class="pulse" aria-hidden="true" /><Icon v-else :name="TONE[state] === 'ok' ? 'check' : 'cross'" :size="14" />{{ title }}</strong>
-      <button v-if="!panel" class="link" @click="showPanel('boards')">Open Boards</button>
+      <button v-if="!panel" class="s-link" @click="showPanel('boards')">Open Boards</button>
     </header>
     <p v-if="!firmware.text.startsWith(title)">{{ firmware.text }}</p>
     <template v-if="showsLive">
@@ -105,9 +105,9 @@ progress { appearance: none; width: 100%; height: 4px; border: 0; border-radius:
 .warnings { margin: 0; padding: var(--space-sm) var(--space-sm) var(--space-sm) 24px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warning) 12%, transparent); font-size: 12px; line-height: 1.45; }
 .notes { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.45; color: var(--text-muted); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
-button { font: inherit; font-size: var(--text-sm); color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 6px 12px; cursor: pointer; } button:disabled { opacity: .6; cursor: default; } button:not(:disabled):hover { background: var(--hover); }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); } button.primary:not(:disabled):hover { background: var(--accent-hover); }
-button.link { flex: none; padding: 2px 4px; border-color: transparent; background: transparent; color: var(--text-muted); font-size: 12px; } button.link:hover { color: var(--text); } .all { justify-self: start; }
+button { font: inherit; font-size: var(--text-sm); color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 6px 12px; cursor: pointer; } button:disabled { opacity: var(--disabled); cursor: default; } button:not(:disabled):hover { background: var(--hover); }
+button.primary { background: var(--primary); border-color: transparent; color: var(--bg); font-weight: 500; } button.primary:not(:disabled):hover { background: var(--primary-hover); }
+button.s-link { flex: none; padding: 2px 4px; border-color: transparent; background: transparent; color: var(--text-muted); } .all { justify-self: start; }
 .all-wires { margin: 0; padding: 0; list-style: none; font-size: 12px; } .all-wires li { display: flex; justify-content: space-between; gap: var(--space-sm); padding: 5px 0; border-top: 1px solid var(--border); } .all-wires .done span { color: var(--text-faint); text-decoration: line-through; }
 code { font-family: var(--font-mono, monospace); }
 .past { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); font-size: var(--text-sm); color: var(--text-muted); } .past span { min-width: 0; overflow-wrap: anywhere; } .past ul { flex-basis: 100%; margin: 0; padding-left: 32px; font-size: 12px; }

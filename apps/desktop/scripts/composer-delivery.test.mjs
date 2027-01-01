@@ -99,3 +99,47 @@ test(`${name}: editing a queue and stopping a turn never dispatches without resu
   assert.deepEqual(await calls(), [['steer', 'Steer', scope], ['abort', null, scope], ['send_prompt', 'First', scope]]);
   assert.equal(await prompt.inputValue(), 'Third');
 });
+
+test(`${name}: research choices preserve the topic and stage steering for review`, async t => {
+  const { page, prompt, calls, scope } = await conversation(t, 400);
+  const globe = page.getByRole('button', { name: /^Research: / });
+  const options = page.getByRole('group', { name: 'Research options' });
+  const topic = 'HTTP versions\nWhich clients support them?';
+  await prompt.fill(topic);
+  await globe.press('Enter');
+  assert.ok(await options.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
+  await options.getByLabel('Web searches').selectOption({ label: 'One quick call' });
+  await options.getByLabel('Queries').selectOption({ label: 'Ask first' });
+  await options.getByRole('button', { name: /^Deep Research/ }).press('Enter');
+  assert.ok(await prompt.evaluate(el => el === document.activeElement));
+  assert.ok((await prompt.inputValue()).startsWith('[Dial Research: Deep Research]'));
+  await globe.press('Enter');
+  assert.equal(await options.getByLabel('Queries').inputValue(), 'true');
+  assert.equal(await options.getByLabel('Web searches').inputValue(), 'true');
+  await options.getByRole('button', { name: /^Auto/ }).press('Enter');
+  assert.equal(await prompt.inputValue(), topic);
+  await page.evaluate(() => window.__preview.patch({ turnRunning: true }));
+  await globe.press('Enter');
+  await options.getByRole('button', { name: 'Summarize now' }).press('Enter');
+  const draft = await prompt.inputValue();
+  assert.ok(draft.startsWith(topic + '\n\n'));
+  assert.deepEqual(await calls(), []);
+  await prompt.press('Enter');
+  await page.waitForFunction(() => window.delivery.length);
+  assert.deepEqual(await calls(), [['steer', draft, scope]]);
+});
+
+test(`${name}: Follow opens an editable routine for a public topic without sending`, async t => {
+  const { page, prompt, calls } = await conversation(t, 1100);
+  const globe = page.getByRole('button', { name: /^Research: / });
+  const follow = page.getByRole('group', { name: 'Research options' }).getByRole('button', { name: /^Follow/ });
+  await globe.press('Enter');
+  assert.ok(await follow.isDisabled());
+  const topic = 'HTTP compatibility';
+  await prompt.fill(topic);
+  await globe.press('Enter');
+  await follow.press('Enter');
+  const editor = page.getByRole('textbox', { name: 'What should Dial do?' });
+  assert.ok((await editor.inputValue()).includes(topic));
+  assert.deepEqual(await calls(), []);
+});

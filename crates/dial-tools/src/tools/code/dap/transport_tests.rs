@@ -9,7 +9,7 @@ fn tcp_adapter_fixture_exchanges_dap_frames() {
         let listener =
             TcpListener::bind(("127.0.0.1", port.to_string_lossy().parse::<u16>().unwrap()))
                 .unwrap();
-        let (mut stream, _) = listener.accept().unwrap();
+        let mut stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(&mut stream);
         let mut content_length = 0usize;
         loop {

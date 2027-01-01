@@ -15,6 +15,7 @@ use crate::llm::{
     auth_service::{self, Logout, Target},
     catalog::{self, KeyEndpoint, configured_key_endpoints},
 };
+use crate::tools::net::web;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use dial_protocol::ErrorCode;
 use serde_json::{Value, json};
@@ -256,8 +257,8 @@ pub(in crate::rpc) fn setup_request(
 
 /// Starts `login`. The request is answered by the worker thread when the flow finishes. Flows
 /// that need typed input (`needs_terminal` in `auth_providers`) ask through `auth_prompt`.
-/// `configured` loads the saved configuration, and is called only for an `api-key:` ID the
-/// catalog does not have.
+/// `configured` loads the saved configuration, and is called only for an `api-key:` ID that is
+/// neither in the catalog nor a search service.
 pub(in crate::rpc) fn start_login(
     state: &Arc<AuthState>,
     out: &Sender,
@@ -392,7 +393,7 @@ pub(in crate::rpc) fn cancel_login(state: &AuthState, params: &Value) -> Result<
 }
 
 /// Resolve only the opaque inventory IDs used by login and removal, never a caller's URL: a
-/// catalog endpoint, else the custom endpoint saved under that ID, whose URL comes from the
+/// catalog endpoint, a search service, else the custom endpoint saved under that ID, whose URL comes from the
 /// saved configuration.
 fn key_endpoint(
     provider: &str,
@@ -406,6 +407,13 @@ fn key_endpoint(
             label: p.label.clone(),
             base_url: p.base_url.clone(),
         });
+    }
+    if let Some(key) = web::SEARCH_KEYS
+        .iter()
+        .map(web::SearchKey::endpoint)
+        .find(|endpoint| endpoint.id == id)
+    {
+        return Ok(key);
     }
     configured_key_endpoints(&configured()?)
         .find(|endpoint| endpoint.id == id)
@@ -464,8 +472,9 @@ pub(in crate::rpc) fn logout(state: &AuthState, user_dir: &Path, params: &Value)
     Ok(json!({"provider":provider,"message":message}))
 }
 
-/// `auth_providers`: sign-in providers with their signed-in state, catalog key providers, and
-/// (given the saved configuration) the custom endpoints that take a key.
+/// `auth_providers`: sign-in providers with their signed-in state, catalog key providers, web search
+/// services with the order `auto` tries them, and (given the saved configuration) the custom
+/// endpoints that take a key.
 pub(in crate::rpc) fn providers(user_dir: &Path, config: Option<&Config>) -> Value {
     // Unlike the interactive listing, this response does not include account identities.
     let providers: Vec<_> = auth_service::list_providers(user_dir).into_iter().map(|row| {
@@ -490,7 +499,22 @@ pub(in crate::rpc) fn providers(user_dir: &Path, config: Option<&Config>) -> Val
             })
         })
         .collect();
-    json!({ "providers": providers, "key_providers": key_providers, "endpoint_keys": endpoint_keys })
+    let search_keys: Vec<_> = web::SEARCH_KEYS
+        .iter()
+        .map(|key| {
+            let endpoint = key.endpoint();
+            json!({
+                "provider": format!("api-key:{}", endpoint.id), "name": key.label,
+                "key_saved": saved.contains(&endpoint.base_url), "can_remove": true,
+                "service": key.name(), "variable": key.variable(),
+                "in_environment": key.in_environment(), "key_url": key.key_url
+            })
+        })
+        .collect();
+    json!({
+        "providers": providers, "key_providers": key_providers, "endpoint_keys": endpoint_keys,
+        "search_keys": search_keys, "search_order": web::auto_search_order(user_dir)
+    })
 }
 
 /// `auth_accounts`: list, select, or remove stored OAuth and ChatGPT accounts.

@@ -23,9 +23,11 @@ pub fn local_lora_support(user_dir: &Path, model: &Path) -> Option<bool> {
 /// Inkling-2-Mini's vision processor ships in MLX-LM rather than MLX-VLM.
 /// Select the server from checkpoint metadata, independently of image-input capability.
 pub fn uses_mlx_vlm(model: &Path) -> bool {
-    read_json(&model.join("config.json")).is_some_and(|config| {
-        config["model_type"] != "inkling2_loop" && metadata(&config).vision == Some(true)
-    })
+    read_json(&model.join("config.json")).is_some_and(|config| config_uses_mlx_vlm(&config))
+}
+
+fn config_uses_mlx_vlm(config: &Value) -> bool {
+    config["model_type"] != "inkling2_loop" && metadata(config).vision == Some(true)
 }
 
 /// Read local capabilities without importing Python or loading model weights. GGUF models are read
@@ -380,18 +382,32 @@ fn complete_safetensors(path: &Path) -> Option<()> {
         {
             return None;
         }
-    } else if !fs::read_dir(path)
-        .ok()?
-        .filter_map(Result::ok)
-        .any(|entry| {
-            entry
-                .path()
-                .extension()
-                .is_some_and(|ext| ext == "safetensors")
-                && fs::metadata(entry.path()).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
-        })
-    {
-        return None;
+    } else {
+        // While a download is in progress the index may not have arrived yet.
+        // Count distinct numbered files in one pass rather than probing guessed paths.
+        let mut sets = std::collections::BTreeMap::new();
+        let mut found = false;
+        for entry in fs::read_dir(path).ok()? {
+            let file = entry.ok()?.path();
+            if file.extension().is_none_or(|ext| ext != "safetensors") {
+                continue;
+            }
+            let meta = fs::metadata(&file).ok()?;
+            if !meta.is_file() || meta.len() == 0 {
+                return None;
+            }
+            found = true;
+            if let Some(shard) = file
+                .file_stem()?
+                .to_str()
+                .and_then(crate::llm::local_format::GgufShard::parse_stem)
+            {
+                *sets.entry(shard.set).or_insert(0u32) += 1;
+            }
+        }
+        if !found || sets.into_iter().any(|((_, total), count)| total != count) {
+            return None;
+        }
     }
     Some(())
 }
@@ -668,6 +684,12 @@ pub(super) fn resolve_local_model_in(
     if let Some(studio) = studio {
         entries.extend(lmstudio_mlx_models_where(studio, None, &wanted));
         entries.extend(lmstudio_gguf_models_where(studio, &wanted));
+    }
+    deduplicate_artifacts(&mut entries);
+    if entries.iter().filter(|entry| entry.label == model).count() > 1 {
+        anyhow::bail!(
+            "local model {model:?} has multiple installed variants across stores; choose the exact file or folder in /models"
+        );
     }
     if let Some(entry) = entries.iter().find(|entry| entry.label == model) {
         let local = Path::new(&entry.selection.model);
@@ -963,15 +985,8 @@ pub(crate) fn local_model_entries(trainable: Option<&Path>) -> Vec<ModelEntry> {
     }
     if let Some(folder) = lmstudio_folder() {
         let gguf = lmstudio_gguf_models(&folder);
-        // The same repository downloaded by both keeps its Hugging Face entry.
-        for entry in lmstudio_mlx_models(&folder, trainable)
-            .into_iter()
-            .chain(gguf)
-        {
-            if models.len() < MAX_MODELS && !models.iter().any(|known| known.label == entry.label) {
-                models.push(entry);
-            }
-        }
+        models.extend(lmstudio_mlx_models(&folder, trainable));
+        models.extend(gguf);
     }
     // Native MLX-Serve uses the same publisher/repository store layout. Dial runs these image
     // models on MLX-Serve itself where it can (macOS on Apple Silicon); elsewhere they stay visible
@@ -988,14 +1003,32 @@ pub(crate) fn local_model_entries(trainable: Option<&Path>) -> Vec<ModelEntry> {
                 entry.available = false;
                 "MLX-Serve download · MLX-Serve runs only on macOS with Apple Silicon".into()
             };
-            if models.len() < MAX_MODELS && !models.iter().any(|known| known.label == entry.label) {
-                models.push(entry);
-            }
+            models.push(entry);
         }
     }
+    deduplicate_artifacts(&mut models);
+    models.truncate(MAX_MODELS);
     annotate_image_checkpoints(&mut models);
     annotate_embedding_checkpoints(&mut models);
     models
+}
+
+/// Distinct stores can use the same label for unrelated revisions or quantizations.
+/// For a GGUF keep the snapshot filename: its siblings supply shards and projectors,
+/// even if the file itself links to a shared Hugging Face blob.
+pub(super) fn deduplicate_artifacts(models: &mut Vec<ModelEntry>) {
+    let mut seen = std::collections::BTreeSet::new();
+    models.retain(|entry| {
+        let path = Path::new(&entry.selection.model);
+        let key = if entry.metadata.format == Some(LocalFormat::Gguf) {
+            path.parent()
+                .zip(path.file_name())
+                .and_then(|(parent, name)| fs::canonicalize(parent).ok().map(|dir| dir.join(name)))
+        } else {
+            fs::canonicalize(path).ok()
+        };
+        seen.insert(key.unwrap_or_else(|| path.to_owned()))
+    });
 }
 
 /// How Dial runs an MLX image pack, for a listing's source line.

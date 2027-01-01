@@ -81,7 +81,12 @@ fn optional_findings_redirect_duplicate_reads_and_survive_resume() {
     ]);
     let mut e = env(&server.url, "auto");
     e.config.efficiency.task_packet = true;
-    std::fs::write(e.project.path().join("marker.txt"), "five\n").unwrap();
+    // Long enough that a pointer is shorter than the rows; a smaller repeat is simply returned.
+    std::fs::write(
+        e.project.path().join("marker.txt"),
+        format!("five\n{}\n", "note ".repeat(50)),
+    )
+    .unwrap();
     let mut a = agent_with(&e, None, Arc::new(AtomicBool::new(false)));
     let mut ui = Recorder::default();
     assert_eq!(

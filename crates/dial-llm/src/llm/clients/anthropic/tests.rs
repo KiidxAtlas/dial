@@ -206,6 +206,15 @@ fn keepalives_count_as_progress_while_an_omitted_thinking_block_is_open() {
         progress.advances_at(ping, at(90)),
         "omitted thinking streams only pings"
     );
+    let empty = r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#;
+    assert!(
+        progress.advances_at(empty, at(400)),
+        "summarized thinking streams empty deltas instead"
+    );
+    assert!(
+        !progress.advances_at(empty, at(1 + PING_PATIENCE.as_secs())),
+        "empty deltas are not real progress"
+    );
     assert!(
         !progress.advances_at(ping, at(1 + PING_PATIENCE.as_secs())),
         "the same bound as an open tool call"

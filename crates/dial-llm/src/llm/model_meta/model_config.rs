@@ -768,7 +768,7 @@ pub const ROLES: &[(&str, &str)] = &[
     ),
     (
         LISTEN,
-        "Hearing: listens to tool audio such as replay sound clips when the main model cannot take audio input, and reports what is audible; needs an audio-capable model such as Gemini",
+        "Listens to tool audio such as replay sound clips when the main model cannot take audio input, and reports what is audible; needs an audio-capable model such as Gemini",
     ),
     (
         TURN_DRAFTER,
@@ -782,20 +782,20 @@ pub const TURN_DRAFTER: &str = "turn_drafter";
 /// Role key of the model that hears tool audio for a main model without audio input.
 pub const LISTEN: &str = "listen";
 
-/// Human-facing role name; persisted keys remain stable and are shown separately by editors.
+/// Human-facing role name: the persisted key as a word, so settings and screens read alike.
 pub fn role_label(role: &str) -> &str {
     match role {
-        "main" => "Conversation",
-        "small" => "Fast helpers",
-        "task" => "Task workers",
-        crate::config::schema::COMPANION_ROLE => "Companion conversation",
-        "coach" => "Advisor",
-        "tester" => "Review & tests",
+        "main" => "Main",
+        "small" => "Small",
+        "task" => "Task",
+        crate::config::schema::COMPANION_ROLE => "Companion",
+        "coach" => "Coach",
+        "tester" => "Tester",
         "memory" => "Memory",
-        "decision" => "Decisions",
-        "embedding" => "Semantic recall",
-        "image" => "Image generation",
-        LISTEN => "Hearing",
+        "decision" => "Decision",
+        "embedding" => "Embedding",
+        "image" => "Image",
+        LISTEN => "Listen",
         TURN_DRAFTER => "Turn drafter",
         other => other,
     }
@@ -832,8 +832,8 @@ impl RoleStatus {
         let route = match self.source {
             RoleSource::Assigned => "explicit role assignment",
             RoleSource::Main => "current session conversation model",
-            RoleSource::FollowsSmall => "unassigned; default route follows Fast helpers",
-            RoleSource::FollowsMain => "unassigned; default route follows Conversation",
+            RoleSource::FollowsSmall => "unassigned; default route follows Small",
+            RoleSource::FollowsMain => "unassigned; default route follows Main",
             RoleSource::NotSet if self.role == "embedding" => "unassigned; lexical recall only",
             RoleSource::NotSet if self.role == "memory" => {
                 "unassigned; model-backed memory needs assignment"
@@ -841,18 +841,10 @@ impl RoleStatus {
             RoleSource::NotSet => "no configured route",
         };
         let delegation = match self.role {
-            "small" => {
-                "; scout/read-only delegation prefers Fast helpers → Task workers → Conversation"
-            }
-            "task" => {
-                "; implementation delegation defaults to Task workers → Advisor → Fast helpers → Conversation"
-            }
-            "tester" => {
-                "; review/test delegation prefers Review & tests → Advisor → Task workers → Fast helpers → Conversation"
-            }
-            "coach" => {
-                "; planner delegation prefers Advisor → Task workers → Fast helpers → Conversation"
-            }
+            "small" => "; scout/read-only delegation prefers Small → Task → Main",
+            "task" => "; implementation delegation defaults to Task → Coach → Small → Main",
+            "tester" => "; review/test delegation prefers Tester → Coach → Task → Small → Main",
+            "coach" => "; planner delegation prefers Coach → Task → Small → Main",
             _ => "",
         };
         format!("{route}{delegation}; runtime fallback/promotion not reported here")

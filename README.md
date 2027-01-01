@@ -2,10 +2,11 @@
 
 # dial
 
-### The coding agent that proves its work.
+### An open-source coding agent you can teach.
 
-Dial checkpoints every edit, runs the checks before it says "done", and asks before it does
-anything you haven't allowed. Use it with your own models or anyone else's.
+Fix bugs with local or hosted models, inspect the test results and undo individual edits.
+On Apple silicon, [train a supported local MLX model](docs/improvement.md#teach-this-model) on approved examples.
+Training is optional. Dial checks the candidate on held-out tasks before it can go live.
 
 [![CI](https://github.com/KiidxAtlas/dial/actions/workflows/ci.yml/badge.svg)](https://github.com/KiidxAtlas/dial/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/KiidxAtlas/dial?sort=semver)](https://github.com/KiidxAtlas/dial/releases/latest)
@@ -17,9 +18,9 @@ anything you haven't allowed. Use it with your own models or anyone else's.
 
 <br>
 
-<img src="docs/images/readme/hero.png" alt="Dial reproduces a failing slug test, edits src/slug.py and reruns the checks. Three pass, but the turn summary flags the results as stale." width="860">
+<a href="launch/dial-demo.mp4"><img src="launch/dial-demo.png" alt="Local Python discount fix: three checks pass, including zero and full discounts. Watch the 21-second recording." width="860"></a>
 
-<sub>Recorded in Dial with a scripted model and real tests. The rerun passed, but Dial couldn't confirm the checks covered the final files. Use <code>/evidence</code> to see why.</sub>
+<sub><a href="launch/demo.md">How we recorded it</a> · Inkling 2 Mini suggested the fix through Dial. We reviewed the code and ran the checks in a scripted shell.</sub>
 
 </div>
 
@@ -42,6 +43,14 @@ On first launch Dial asks which model to use. Then you tell it what you want.
 | **✋ Interruptible** | Send a message while it works: <kbd>Enter</kbd> steers the current task, and <kbd>Alt+Enter</kbd> queues the message for the next turn. |
 
 ## A closer look
+
+<details>
+<summary>When passing tests aren’t enough</summary>
+
+<img src="docs/images/readme/hero.png" alt="Three tests pass, but Dial flags the results as stale." width="860">
+
+In this separate run with a scripted model and real tests, Dial couldn’t confirm the checks covered the final files. Use <code>/evidence</code> to see why.
+</details>
 
 <table>
 <tr>
@@ -176,7 +185,7 @@ See [Windows setup](docs/windows.md#run-an-unreleased-checkout) or the
 
 Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_7f089d2aedc3e55e6cde05e93cbc747f>)
 
-<sub>**Use it in Dial:** set `EXA_API_KEY` in your environment before starting Dial. By default, web search then tries Exa first.</sub>
+<sub>**Use it in Dial:** open **Settings → Web search** and add your Exa key, or run `dial auth key set`. By default, web search then tries Exa first.</sub>
 
 </td>
 </tr>

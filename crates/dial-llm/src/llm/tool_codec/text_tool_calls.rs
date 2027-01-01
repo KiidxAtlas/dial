@@ -9,17 +9,17 @@
 use crate::llm::{Reply, ToolCall};
 pub(in crate::llm) use dial_tool_calls::Hider;
 pub use dial_tool_calls::mentions_call_markup;
-use dial_tool_calls::{call_id, extract, extract_trailing};
+use dial_tool_calls::{call_id, extract_for, extract_trailing_for};
 use serde_json::Value;
 
 /// When `reply` has no structured tool calls but its text contains textual
 /// ones, move them into `reply.tool_calls`, strip them from `reply.text`, and
 /// set `finish_reason` to `tool_calls`.
-pub(in crate::llm) fn apply(reply: &mut Reply) {
+pub(in crate::llm) fn apply(reply: &mut Reply, tools: &[Value]) {
     if !reply.tool_calls.is_empty() {
         return;
     }
-    let Some((text, calls)) = extract(&reply.text) else {
+    let Some((text, calls)) = extract_for(&reply.text, tools) else {
         return;
     };
     reply.text = text;
@@ -58,11 +58,11 @@ pub(in crate::llm) fn apply_pythonic(reply: &mut Reply, offered: &[String]) {
 /// lifted. Only well-formed call markup counts, and only when nothing follows the last call:
 /// reasoning that merely discusses a call, or fenced JSON examples, never runs. The reasoning is
 /// left as it was.
-pub(in crate::llm) fn apply_from_reasoning(reply: &mut Reply) {
+pub(in crate::llm) fn apply_from_reasoning(reply: &mut Reply, tools: &[Value]) {
     if !reply.tool_calls.is_empty() || !reply.text.trim().is_empty() {
         return;
     }
-    let Some(calls) = extract_trailing(&reply.reasoning) else {
+    let Some(calls) = extract_trailing_for(&reply.reasoning, tools) else {
         return;
     };
     reply.tool_calls = calls;

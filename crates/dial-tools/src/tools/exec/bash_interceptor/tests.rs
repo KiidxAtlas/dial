@@ -15,6 +15,45 @@ fn acceptance_status_masking_gets_a_hint_without_changing_the_process_verdict() 
     assert!(exit_masking_hint("test -f fixed || exit 1").is_none());
 }
 
+#[test]
+fn trailing_printer_requires_a_fail_fast_assertion_on_the_captured_status() {
+    for (command, warns) in [
+        (
+            r#"set -euo pipefail; rc=0; cmp a b || rc=$?; test "$rc" = 1; echo ok"#,
+            false,
+        ),
+        (
+            "set -euo pipefail; cd /app; export FLAG=1\npython3 script.py\nrc=0; check data >/dev/null || rc=$?\ntest \"$rc\" = 1; echo ok",
+            false,
+        ),
+        (
+            "set -e; set +e; rc=0; false || rc=$?; test $rc = 1; echo ok",
+            true,
+        ),
+        ("set -e; rc=0; false || rc=$?; test $rc = 1 | echo ok", true),
+        (
+            "set -e\nstatus=0\nfalse || status=$?\ntest $status -eq 1\nprintf ok",
+            false,
+        ),
+        ("rc=0; false || rc=$?; test $rc = 1; echo ok", true),
+        ("set -e; rc=0; false || rc=$?; echo ok", true),
+        (
+            "set -e; rc=0; false || rc=$?; test $other = 1; echo ok",
+            true,
+        ),
+        (
+            "set -e; rc=0; false || rc=$?; test $rc = 1 || echo ok",
+            true,
+        ),
+        (
+            "set -e; rc=0; false || rc=$?; set +e; test $rc = 1; echo ok",
+            true,
+        ),
+    ] {
+        assert_eq!(exit_masking_hint(command).is_some(), warns, "{command}");
+    }
+}
+
 const TOOLS: &[&str] = &["read", "grep", "glob", "edit", "write", "bash", "bg"];
 
 fn on() -> BashInterceptorConfig {
@@ -977,4 +1016,86 @@ fn lookup_batch_covers_compound_git_and_loadable_lookups() {
         line.contains("`tools` action=load") && line.contains("\"git\""),
         "{line}"
     );
+}
+
+#[test]
+fn hint_mode_sees_through_cut_trims_and_separator_echoes() {
+    for (command, expected_tool) in [
+        (
+            "cd apps/desktop; sed -n 220,300p src/components/ToolRun.vue | cut -c1-120",
+            "read",
+        ),
+        (
+            "cd apps/desktop; sed -n 55,100p src/toolFolds.ts; echo ---STRUCT",
+            "read",
+        ),
+        (
+            "grep -n progress src/view.rs | cut --characters=1-100",
+            "grep",
+        ),
+    ] {
+        assert_eq!(
+            hinted_tool(command).as_deref(),
+            Some(expected_tool),
+            "{command}"
+        );
+    }
+    // `cut -d` / `cut -f` transforms columns rather than merely truncating width.
+    assert_eq!(hinted_tool("cat data.csv | cut -d, -f1"), None);
+}
+
+#[test]
+fn repeated_offered_lookup_hints_escalate_to_block() {
+    let offered = &["read", "grep", "glob", "bash"];
+    let loadable = &["git"];
+
+    for (prior, expect_block) in [
+        (0, false),
+        (LOOKUP_HINT_ESCALATION_THRESHOLD - 1, false),
+        (LOOKUP_HINT_ESCALATION_THRESHOLD, true),
+    ] {
+        let single = check_with_escalation(
+            &hint_mode(),
+            offered,
+            loadable,
+            "grep -rn progress src",
+            &|_| true,
+            prior,
+        );
+        assert!(single.is_offered_lookup, "prior={prior}");
+        assert_eq!(
+            matches!(single.verdict, Some(Verdict::Block(_))),
+            expect_block,
+            "single prior={prior}: {:?}",
+            single.verdict
+        );
+
+        let batch = check_with_escalation(
+            &hint_mode(),
+            offered,
+            loadable,
+            "sed -n 1,20p a.rs; grep -n foo b.rs",
+            &|_| true,
+            prior,
+        );
+        assert!(batch.is_offered_lookup, "batch prior={prior}");
+        assert_eq!(
+            matches!(batch.verdict, Some(Verdict::Block(_))),
+            expect_block,
+            "batch prior={prior}: {:?}",
+            batch.verdict
+        );
+    }
+
+    // Loadable-only tools never escalate to Block.
+    let deferred = check_with_escalation(
+        &hint_mode(),
+        offered,
+        loadable,
+        "git status",
+        &|_| true,
+        LOOKUP_HINT_ESCALATION_THRESHOLD + 5,
+    );
+    assert!(!deferred.is_offered_lookup);
+    assert!(matches!(deferred.verdict, Some(Verdict::Hint(_))));
 }

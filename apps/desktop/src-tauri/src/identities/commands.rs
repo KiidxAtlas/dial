@@ -176,6 +176,40 @@ pub async fn identities_export(
 }
 
 #[tauri::command]
+pub async fn identities_import(
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<Option<IdentityFull>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    crate::app::main_only(&webview, "import an Identity")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("Import Identity from ZIP archive")
+            .add_filter("ZIP archive", &["zip"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            return Err("Choose a .zip file".into());
+        }
+        let store = app.state::<Store>();
+        let imported = store.import_zip(&path)?;
+        changed(&app, Some(&imported.def.id));
+        Ok(Some(imported))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn identities_update(
     webview: tauri::Webview,
     app: AppHandle,

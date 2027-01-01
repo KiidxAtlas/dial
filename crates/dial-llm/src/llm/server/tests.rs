@@ -482,6 +482,23 @@ fn unknown_architecture_reports_the_selected_runtime_and_recovery_options() {
 }
 
 #[test]
+fn mlx_architecture_errors_offer_recovery_without_masking_the_cause() {
+    let error = anyhow!("model server exited during startup");
+    let program = std::ffi::OsStr::new("python");
+    for stderr in [
+        "Model type qwen4_moe not supported. Error: No module named 'mlx_vlm.speculative.drafters.qwen4_moe'",
+        "mlx_vlm/models/vision.py\nValueError: Unsupported model type: other_vision",
+        "mlx_lm/utils.py\nValueError: Model type new_lm not supported.",
+    ] {
+        let diagnostic = startup_diagnostic(&error, stderr, program);
+        assert!(diagnostic.contains("LM Studio"), "{diagnostic}");
+        assert!(diagnostic.contains(stderr), "{diagnostic}");
+    }
+    let unrelated = startup_diagnostic(&error, "mlx_vlm: quantization not supported", program);
+    assert!(!unrelated.contains("LM Studio"), "{unrelated}");
+}
+
+#[test]
 fn unknown_projector_type_explains_vision_projector_incompatibility() {
     let error = anyhow!("model server exited during startup");
     let stderr = "mtmd_init_from_file: error: load_hparams: unknown projector type: muse-glimmer-1.5\nfailed to load multimodal model";
@@ -931,8 +948,14 @@ fn external_runtime_command_builders_and_model_id_discovery() {
     assert!(sglang.iter().any(|a| a.starts_with("dial=")));
 
     assert_eq!(
-        first_served_model_id(&json!({"data": [{"id": "Qwen/Qwen3-8B"}]})),
+        served_model_id(&json!({"data": [{"id": "Qwen/Qwen3-8B"}]}), "/snapshot").unwrap(),
         Some("Qwen/Qwen3-8B".to_owned())
     );
-    assert_eq!(first_served_model_id(&json!({"data": []})), None);
+    assert_eq!(served_model_id(&json!({"data": []}), "chat").unwrap(), None);
+    let listing = json!({"data": [{"id":"other"}, {"id":"chat"}]});
+    assert_eq!(
+        served_model_id(&listing, "chat").unwrap().as_deref(),
+        Some("chat")
+    );
+    assert!(served_model_id(&listing, "missing").is_err());
 }

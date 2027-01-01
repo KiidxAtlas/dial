@@ -148,6 +148,22 @@ jobs:
           shared-key: desktop-release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Build bundled media tools
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: bash apps/desktop/packaging/media/build.sh apps/desktop/src-tauri/binaries/media "${{ matrix.target }}"
+
+      - name: Build bundled media tools with Visual Studio
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\Common7\Tools\VsDevCmd.bat" -arch=${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'amd64' }} || exit /b 1
+          set "MSYS2_PATH_TYPE=inherit"
+          C:\msys64\usr\bin\bash.exe -lc "cd '%GITHUB_WORKSPACE%' && bash apps/desktop/packaging/media/build.sh apps/desktop/src-tauri/binaries/media '${{ matrix.target }}'"
+
       - name: macOS signing
         if: runner.os == 'macOS'
         shell: bash
@@ -211,7 +227,7 @@ jobs:
           releaseName: Dial Desktop ${{ needs.preflight.outputs.tag }}
           releaseBody: |
             Download Dial Desktop for your platform below, or from https://dial.rootatlas.dev/download.
-            Installed apps update themselves. The app ships with the Dial engine (`dial`) and keeps any engine you installed separately updated through `dial update`.
+            Installed apps update themselves. The app ships with the Dial engine (`dial`), FFmpeg and ffprobe and keeps any engine you installed separately updated through `dial update`.
             Terminal only? `curl -fsSL https://dial.rootatlas.dev/install | sh -s -- --cli`
           releaseDraft: true
           prerelease: false

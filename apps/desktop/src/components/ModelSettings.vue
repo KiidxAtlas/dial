@@ -251,12 +251,12 @@ onMounted(async () => {
 
 <template>
   <dialog ref="dialog" class="model-settings" :aria-labelledby="uid" @click.stop @cancel.prevent="escape" @keydown.esc.stop.prevent="escape">
-    <header>
+    <header class="dialog-head">
       <div>
         <h2 :id="uid">{{ label }}</h2>
         <p :title="`${provider}/${modelId}`">{{ providerName(provider) }}</p>
       </div>
-      <button class="close" aria-label="Close model settings" @click="emit('close')"><Icon name="cross" :size="16" /></button>
+      <button class="icon-btn" aria-label="Close model settings" @click="emit('close')"><Icon name="cross" :size="16" /></button>
     </header>
     <div class="bar">
       <input v-model="query" class="s-input find" type="search" aria-label="Find a setting" placeholder="Find a setting" spellcheck="false" />
@@ -266,6 +266,7 @@ onMounted(async () => {
       </div>
     </div>
     <div class="body">
+      <slot />
       <LoadingRows v-if="loading" label="Loading settings" :rows="5" />
       <p v-else-if="loadError" class="note error" role="alert">{{ loadError }}</p>
       <p v-else-if="!groups.length" class="note">No setting matches “{{ query }}”.</p>
@@ -340,9 +341,7 @@ onMounted(async () => {
 .model-settings { position: fixed; inset: 0; margin: auto; width: min(720px, calc(100vw - 32px)); height: min(760px, calc(100dvh - 48px)); padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--raised); color: var(--text); box-shadow: var(--shadow-pop); }
 .model-settings[open] { display: flex; flex-direction: column; }
 .model-settings::backdrop { background: var(--scrim); }
-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-sm); padding: var(--space-lg) var(--space-lg) var(--space-md); }
-h2 { margin: 0; font-size: var(--text-lg); }
-header p { margin: var(--space-xxs) 0 0; font-size: var(--text-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+header { padding: var(--space-lg) var(--space-lg) var(--space-md); }
 .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: 0 var(--space-lg) var(--space-md); border-bottom: 1px solid var(--border); }
 .find { flex: 1 1 180px; max-width: 280px; }
 .scope { display: flex; align-items: center; gap: var(--space-sm); font-size: var(--text-sm); color: var(--text-muted); }

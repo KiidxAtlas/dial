@@ -1,8 +1,11 @@
 mod ax;
 mod capture;
-pub(crate) use capture::{capture_permission, classify_sound, mark_replay_worker, spawn_audio};
+pub(crate) use capture::{
+    capture_permission, classify_sound, mark_replay_worker, ocr_png, spawn_audio,
+};
 mod date;
 mod input;
+mod native_helper;
 mod process;
 mod skylight;
 mod spaces;
@@ -14,13 +17,16 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 
 use self::{ax::MacAx, capture::MacCapture, input::MacInput};
 use super::{
-    backend::{AxBackend, Backend, DeliveryMode, PointerEvent},
+    backend::{
+        AxBackend, Backend, DeliveryMode, NativeBatchOutcome, NativeBatchStep, PointerEvent,
+    },
     control::OperationToken,
     error::{CoreResult, DesktopError},
     frame::FrameGeometry,
     keys::KeyName,
     types::{
-        CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopWindow, DisplaySelector, Target,
+        CaptureCaps, DesktopCapabilities, DesktopDisplay, DesktopPoint, DesktopWindow,
+        DisplaySelector, Target, WindowAction, WindowBounds,
     },
 };
 
@@ -159,6 +165,85 @@ impl Backend for MacosBackend {
             .hold_keys(target, keys, duration, mode, &self.capture)
     }
 
+    fn batch(
+        &mut self,
+        target: &Target,
+        steps: &[NativeBatchStep],
+        frame: Option<&FrameGeometry>,
+        mode: DeliveryMode,
+        stop_on_dialog: bool,
+        token: &OperationToken,
+    ) -> CoreResult<NativeBatchOutcome> {
+        token.check()?;
+        Self::require_input_permission()?;
+        if let Target::Window(id) = target
+            && mode == DeliveryMode::Foreground
+        {
+            return self
+                .input
+                .foreground_batch(id, steps, stop_on_dialog, &self.capture);
+        }
+        let dialog_watch = if stop_on_dialog {
+            if let Target::Window(id) = target {
+                let win = self.window(id)?;
+                win.pid.map(|pid| {
+                    let prior: std::collections::HashSet<String> = self
+                        .windows()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|w| w.pid == Some(pid) && w.id != *id)
+                        .map(|w| w.id)
+                        .collect();
+                    (id.clone(), pid, prior)
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut completed = 0usize;
+        for step in steps {
+            token.check()?;
+            match step {
+                NativeBatchStep::Pointer(event) => {
+                    let frame = frame.ok_or_else(|| {
+                        DesktopError::invalid_coordinate_frame(
+                            "batch pointer step requires a captured coordinate frame",
+                        )
+                    })?;
+                    self.pointer(target, event.clone(), frame, mode, token)?;
+                }
+                NativeBatchStep::TypeText(text) => {
+                    self.type_text(target, text, mode, token)?;
+                }
+                NativeBatchStep::KeyChord(keys) => {
+                    self.key_chord(target, keys, mode, token)?;
+                }
+                NativeBatchStep::Wait(duration) => {
+                    super::control::wait(*duration)?;
+                }
+            }
+            completed += 1;
+            if !step.is_wait()
+                && let Some((target_id, pid, prior)) = &dialog_watch
+                && let Ok(windows) = self.windows()
+            {
+                let opened = super::backend::newly_opened_dialogs(windows, target_id, *pid, prior);
+                if !opened.is_empty() {
+                    return Ok(NativeBatchOutcome {
+                        completed,
+                        dialogs: opened,
+                    });
+                }
+            }
+        }
+        Ok(NativeBatchOutcome {
+            completed,
+            dialogs: Vec::new(),
+        })
+    }
+
     fn menu_items(
         &mut self,
         window: &DesktopWindow,
@@ -211,6 +296,49 @@ impl Backend for MacosBackend {
             )));
         }
         Ok(())
+    }
+
+    fn set_window_bounds(
+        &mut self,
+        id: &str,
+        bounds: &WindowBounds,
+        token: &OperationToken,
+    ) -> CoreResult<DesktopWindow> {
+        token.check()?;
+        Self::require_input_permission()?;
+        let window = self.capture.window(id)?;
+        self.ax.set_bounds(&window, bounds)?;
+        token.check()?;
+        self.capture.window(id)
+    }
+
+    fn window_action(
+        &mut self,
+        id: &str,
+        action: WindowAction,
+        token: &OperationToken,
+    ) -> CoreResult<()> {
+        token.check()?;
+        Self::require_input_permission()?;
+        let window = self.capture.window(id)?;
+        self.ax.window_action(&window, action)
+    }
+
+    fn cursor_position(&mut self) -> CoreResult<DesktopPoint> {
+        MacInput::cursor_position()
+    }
+
+    fn key_state(
+        &mut self,
+        target: &Target,
+        key: KeyName,
+        down: bool,
+        mode: DeliveryMode,
+        token: &OperationToken,
+    ) -> CoreResult<()> {
+        token.check()?;
+        Self::require_input_permission()?;
+        self.input.key_state(target, key, down, mode, &self.capture)
     }
 
     fn ax(&mut self) -> Option<&mut dyn AxBackend> {

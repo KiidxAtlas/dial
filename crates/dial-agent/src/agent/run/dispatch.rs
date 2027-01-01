@@ -161,11 +161,7 @@ pub(in crate::agent) fn callback_image(
     {
         Some(match supplied {
             Some(reference) => reference,
-            None => {
-                let absolute = workspace.resolve(path).map_err(anyhow::Error::msg)?;
-                let relative = absolute.strip_prefix(workspace.root())?;
-                llm::images::attachment(workspace.root(), relative)?
-            }
+            None => crate::agent::run::settlement::workspace_image(workspace, path)?,
         })
     } else {
         None
@@ -201,7 +197,7 @@ pub(in crate::agent) fn tool_audio(output: &ToolOutput) -> Option<Vec<Value>> {
     (!output.is_error && !clips.is_empty()).then_some(clips)
 }
 
-/// What the Hearing model gets: instructions, Dial's own view of the moment as context, then
+/// What the Listen model gets: instructions, Dial's own view of the moment as context, then
 /// each clip with its label.
 pub(in crate::agent) fn listen_content(clips: &[Value], view: &str) -> Result<Vec<Value>> {
     const MAX_VIEW_CHARS: usize = 8000;
@@ -1030,6 +1026,12 @@ impl<'a> Agent<'a> {
                 Some(self.interrupt.as_ref()),
             )
             .map(|_| ())
+        } else if self.ask_before_web
+            && matches!(call.name.as_str(), "web_search" | "web_fetch")
+            && provenance == crate::agent::safety::approval::CallProvenance::RecoveredText
+        {
+            // A recovered text call must not bypass the explicit review even in Yolo mode.
+            Err(crate::agent::safety::approval::Denial::User)
         } else if provenance == crate::agent::safety::approval::CallProvenance::RecoveredText {
             crate::agent::safety::approval::authorize_recovered_call(
                 &crate::agent::safety::approval::WorkerPolicy {
@@ -1045,6 +1047,16 @@ impl<'a> Agent<'a> {
                 &describe(call),
                 ui,
             )
+        } else if self.ask_before_web && matches!(call.name.as_str(), "web_search" | "web_fetch") {
+            crate::agent::safety::approval::authorize_mandatory_ask(
+                self.approval(),
+                call,
+                &describe(call),
+                "Research: review the query or URL before sharing it externally.",
+                ui,
+                Some(self.interrupt.as_ref()),
+            )
+            .map(|_| ())
         } else if let Some(allowed) = once {
             crate::agent::safety::approval::authorize_once(
                 self.approval(),
@@ -1344,9 +1356,7 @@ impl<'a> Agent<'a> {
             self.config.role_selection("vision").is_some(),
             "no vision model is configured; assign one to the `vision` role to answer ?q= questions"
         );
-        let absolute = self.workspace.resolve(path).map_err(anyhow::Error::msg)?;
-        let relative = absolute.strip_prefix(self.workspace.root())?;
-        let reference = llm::images::attachment(self.workspace.root(), relative)?;
+        let reference = crate::agent::run::settlement::workspace_image(&self.workspace, path)?;
         let image = llm::images::image_part(&reference)?;
         let vision = self.config.for_role("vision");
         let request = Chat {
@@ -1414,7 +1424,7 @@ impl<'a> Agent<'a> {
         let result = (|| {
             ensure!(
                 backend.accepts_media_input().audio,
-                "the Hearing model {model} does not accept audio input on its route; choose one that does, such as Gemini"
+                "the Listen model {model} does not accept audio input on its route; choose one that does, such as Gemini"
             );
             let request = Chat {
                 messages: vec![json!({"role": "user", "content": listen_content(clips, view)?})],
@@ -1439,7 +1449,7 @@ impl<'a> Agent<'a> {
         let answer = result?.text;
         ensure!(
             !answer.trim().is_empty(),
-            "the Hearing model {model} returned no answer"
+            "the Listen model {model} returned no answer"
         );
         Ok((model, answer))
     }
@@ -2830,6 +2840,10 @@ impl<'a> Agent<'a> {
             || self.side_questions.has_undelivered()
     }
 
+    pub(in crate::agent) fn job_control_available(&self) -> bool {
+        self.offered().iter().any(|tool| tool == "bg") || self.bg_loadable()
+    }
+
     /// An unattended run (`Launch::unattended`) kills its session-owned `bg` jobs when it exits, so
     /// a service the task needs afterwards would silently disappear. Returns a notice naming the
     /// running jobs not yet reported, once per job; `None` outside unattended runs.
@@ -2839,6 +2853,12 @@ impl<'a> Agent<'a> {
         }
         let mut jobs = self.exit_bound_session_jobs();
         jobs.retain(|job| self.background.exit_bound_noticed.insert(job.clone()));
+        if !jobs.is_empty() && !self.job_control_available() {
+            return Some(format!(
+                "[Background jobs end with this run]\n{}\nDurable job control is unavailable. Wait for finite work to exit or stop your session service after testing it.",
+                jobs.join("\n")
+            ));
+        }
         (!jobs.is_empty()).then(|| format!(
             "[Background jobs end with this run]\n{}\nThis is an unattended run: when it ends, Dial kills these session jobs. If the task needs one afterwards, use `jobs` action=kill to stop it, start again with action=start persist=true name=<name> (without ready; it survives until lifetime, default 3600 s), confirm it serves, then finish. Otherwise stop jobs you no longer need. Never report a session job as running after the run.",
             jobs.join("\n")

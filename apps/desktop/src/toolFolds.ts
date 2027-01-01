@@ -69,10 +69,17 @@ export function compactCommand(tool: ToolEntry): boolean {
   return verboseCommand(tool.target) || structuredSummary(tool.target);
 }
 
+/** A call that only watches a background job; its progress line starts with that job's status. */
+export function waitsForJob(tool: Pick<ToolEntry, 'activity' | 'label'>): boolean {
+  return tool.activity === 'jobs' && tool.label === 'Wait for';
+}
+
 export function liveActivity(tool: ToolEntry): string {
-  const waiting = tool.activity === 'jobs' && tool.label === 'Wait for';
+  const waiting = waitsForJob(tool);
   const phase = waiting ? 'Waiting for' : tool.label === 'Tools' ? 'Finding tools' : tool.activity === 'other' ? `Using ${tool.label}` : phaseOf(tool);
   const subject = toolTarget(tool);
+  // A generated name says nothing; the progress line under it says what runs.
+  if (waiting && /^(bg\d+|background job)$/.test(subject)) return 'Waiting for a background command…';
   // A running script can contain entire file bodies. Keep the command in its receipt.
   if ((tool.activity === 'run' || tool.activity === 'verify') && verboseCommand(subject)) return `${phase}…`;
   const target = subject.replace(/\s+/g, ' ');
@@ -113,10 +120,10 @@ export interface ToolRun {
   recovered: Set<string>;
 }
 
-/** Status lines that are part of the work around them. Alerts and dividers (a compaction, a
- * context reset) always stay in view. */
+/** Status lines that are part of the work around them. Alerts, dividers (a compaction, a
+ * context reset) and the notes you send mid-turn always stay in view. */
 function incidental(entry: NoticeEntry) {
-  return !entry.speechQueued && (entry.lane === null || entry.lane === "context");
+  return !entry.speechQueued && entry.noticeKind !== "steer" && (entry.lane === null || entry.lane === "context");
 }
 
 /** Lines an engine prints for its own bookkeeping at the start of a turn: the model route and
@@ -435,6 +442,68 @@ export function routineGroups(run: ToolRun) {
   return groups;
 }
 
+/** A call that only moved the plan along. The steps themselves show what it did. */
+export const planUpdate = (entry: Entry) => entry.kind === 'tool' && entry.activity === 'plan' && entry.state === 'succeeded' && !entry.images.length;
+
+/** What you replied to a question, from its receipt: the choices and any text of your own. */
+export function askReply(tool: ToolEntry): string | null {
+  const text = tool.output?.text ?? '';
+  if (text.startsWith('User skipped')) return 'You skipped the question';
+  if (!text.startsWith('User answers:')) return null;
+  const replies = text.split('\n').slice(1).flatMap(line => {
+    try {
+      const answer = JSON.parse(line);
+      const chosen = Array.isArray(answer?.selectedOptions) ? answer.selectedOptions : [];
+      return [...chosen, answer?.customInput].filter((part): part is string => typeof part === 'string' && !!part.trim());
+    } catch { return []; }
+  });
+  return replies.length ? `You answered “${replies.join(', ')}”` : null;
+}
+
+/** One finished call in plain words, for the opened work. Its command or pattern is one click away. */
+export function plainLabel(tool: ToolEntry): string {
+  const name = toolTarget(tool).split(/[\\/]/).pop() ?? '';
+  if (tool.state === 'running') return `${phaseOf(tool)}…`;
+  if (tool.activity === 'ask') return askReply(tool) ?? 'Asked you a question';
+  if (isCheck(tool)) {
+    const tests = testsPassed(tool);
+    if (tests) return `${plural(tests, 'test')} passed`;
+    const named = tool.activity === 'verify' && tool.target.trim() && !verboseCommand(tool.target) && !structuredSummary(tool.target);
+    const passed = tool.outcome === 'checkPassed' || tool.outcome === 'commandSucceeded';
+    return `${passed ? 'Check passed' : 'Ran a check'}${named ? `: ${tool.target.trim()}` : ''}`;
+  }
+  switch (kind(tool)) {
+    case 'run': return 'Ran a command';
+    case 'search': return 'Searched the code';
+    case 'web': return tool.activity === 'webSearch' ? 'Searched the web' : 'Opened a web page';
+    case 'read': return name && tool.target.trim() && !structuredSummary(tool.target) ? `Read ${name}` : 'Read files';
+    case 'edit': return tool.changedPaths.length > 1 ? plural(tool.changedPaths.length, 'file') : name || 'Edited a file';
+    default: return tool.label;
+  }
+}
+
+/** Opened work shows results first: checks, images, messages, reasoning, calls still running and, when the
+ *  turn never answered, whatever stopped it. Everything routine shares one line after them. */
+export function plainSections(run: Pick<ToolRun, 'items' | 'reruns' | 'recovered'>, answered: boolean) {
+  const notable = ({ entry }: RunItem) => {
+    if (entry.kind === 'received' || (entry.kind === 'assistant' && entry.reasoning)) return true;
+    if (entry.kind !== 'tool') return false;
+    return isCheck(entry) || entry.state === 'running' || !!resultImages(entry).length || !!entry.board || entry.activity === 'ask'
+      || (!answered && (entry.state !== 'succeeded' || !!rowOutcome(entry, run.reruns.has(entry.key))));
+  };
+  const shown = run.items.filter(notable), rest = run.items.filter(item => !notable(item));
+  const sections: { items: RunItem[]; label?: string }[] = shown.length ? [{ items: shown }] : [];
+  if (rest.length === 1) sections.push({ items: rest });
+  else if (rest.length) {
+    const tools = rest.flatMap(({ entry }) => entry.kind === 'tool' ? [entry] : []);
+    const failed = tools.filter(tool => !run.recovered.has(tool.key) && rowOutcome(tool, false)?.tone === 'failed').length;
+    // The files are already named above it.
+    const edits = tools.every(tool => kind(tool) === 'edit');
+    sections.push({ items: rest, label: [(!edits && doneSummary(tools)) || 'Details', failed && `${failed} did not work`].filter(Boolean).join(' · ') });
+  }
+  return sections;
+}
+
 /** What a run changed, then what it looked at, then planning and other coordination. */
 const WEIGHT: Record<Kind | "message", number> = { edit: 0, image: 1, check: 2, run: 3, web: 4, search: 5, read: 6, other: 7, message: 8 };
 
@@ -445,6 +514,49 @@ export function runHeadline(run: ToolRun, max = 2): string {
   const head = capital(parts.slice(0, max).map((p) => p.text).join(", "));
   const rest = parts.slice(max).reduce((n, p) => n + p.calls, 0);
   return rest ? `${head} · ${rest} more` : head;
+}
+
+/** A call whose result says whether the work holds up, unlike an exploratory command. */
+export const isCheck = (tool: ToolEntry) => tool.check || tool.activity === 'verify';
+
+/** How many tests a passing check reported. `null` when its output does not say, was cut short,
+ *  or mentions a failure. */
+export function testsPassed(tool: ToolEntry): number | null {
+  if (!isCheck(tool) || (tool.outcome !== 'checkPassed' && tool.outcome !== 'commandSucceeded')) return null;
+  const text = tool.output?.text ?? '';
+  if (text.length > 128 * 1024 || /\b(?:bytes|lines|output)\b[^\n]{0,40}\b(?:omitted|truncated)\b|\btruncated at\b/i.test(text)) return null;
+  let total: number | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/\x1b\[[0-9;]*m/g, '').trim();
+    if (!/^(?:test result: |Tests:?\s|[#ℹ] (?:pass|fail) \d|(?:=+ )?\d+ (?:passed|failed)\b)/.test(line)) continue;
+    if (/\b[1-9]\d* failed\b|^[#ℹ] fail [1-9]/.test(line)) return null;
+    const count = /(\d+) passed\b/.exec(line) ?? /^[#ℹ] pass (\d+)/.exec(line);
+    if (count) total = (total ?? 0) + Number(count[1]);
+  }
+  return total || null;
+}
+
+/** What finished calls did, in plain words: "Read 4 files, searched the code". Calls that never
+ *  ran are left out, and planning or coordination is not worth naming. */
+export function doneSummary(tools: readonly ToolEntry[], max = Infinity): string {
+  const calls = new Map<Kind, ToolEntry[]>();
+  for (const tool of tools) {
+    const ran = tool.state === 'succeeded' || tool.outcome === 'commandFailed' || tool.outcome === 'checkFailed';
+    if (ran) calls.set(kind(tool), [...calls.get(kind(tool)) ?? [], tool]);
+  }
+  const n = (k: Kind) => calls.get(k)?.length ?? 0;
+  const reads = calls.get('read') ?? [];
+  const parts = [
+    n('image') && `made ${plural(n('image'), 'image')}`,
+    n('edit') && plural(n('edit'), 'edit'),
+    n('web') && 'searched the web',
+    n('read') && (reads.some(tool => !tool.target.trim() || structuredSummary(tool.target)) ? 'read files'
+      : `read ${plural(new Set(reads.map(tool => tool.target)).size, 'file')}`),
+    n('search') && 'searched the code',
+    n('run') && `ran ${plural(n('run'), 'command')}`,
+    n('check') && `ran ${plural(n('check'), 'check')}`,
+  ].filter(part => typeof part === 'string');
+  return capital(parts.slice(0, max).join(', '));
 }
 
 /** "8 of 12 tests passed", "3/10" → 0.67, 0.3: a progress line's fraction, if it states one. */
@@ -564,6 +676,12 @@ export function toolFiles(tools: ToolEntry[], root = ''): FileChange[] {
     }
   }
   return [...files.values()];
+}
+
+/** Images a call made for you. Ones it only looked at, such as its own screenshots, are not results. */
+export function resultImages(tool: ToolEntry): string[] {
+  if (tool.activity === 'image') return tool.images;
+  return tool.changedPaths.length ? tool.images.filter(path => !path.startsWith('artifact://')) : [];
 }
 
 /** Images the run's calls wrote or viewed, each once. */

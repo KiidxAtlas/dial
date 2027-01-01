@@ -616,11 +616,23 @@ impl Plan {
             changes.push(transaction);
         }
         let warnings = crate::tools::edit::edit_transaction::commit_as(ws, &changes, origin)?;
-        let mut store = ws.store();
-        for change in &self.changes {
-            store.forget(&change.abs);
+        // The edit that formatted still needs its witnesses, to carry them to the formatted text.
+        if origin != WriteOrigin::Formatted {
+            let mut store = ws.store();
+            for change in &self.changes {
+                store.forget(&change.abs);
+            }
         }
         Ok(warnings)
+    }
+
+    /// The text this plan leaves in `path`.
+    pub fn updated(&self, path: &Path) -> Option<&str> {
+        self.changes
+            .iter()
+            .find(|change| change.abs == path)?
+            .updated
+            .as_deref()
     }
 
     /// The final changes in the usual LSP `FileChangeType` representation.

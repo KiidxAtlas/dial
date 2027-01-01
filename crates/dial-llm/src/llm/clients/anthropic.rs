@@ -130,6 +130,15 @@ fn advances_event(event: &Value) -> bool {
     }
 }
 
+/// Whether `event` only shows that the server is still generating: a `ping`, or a thinking delta
+/// without text, which replaces pings while the model thinks longer than its summary shows.
+fn keeps_alive(event: &Value) -> bool {
+    event["type"] == "ping"
+        || (event["type"] == "content_block_delta"
+            && event["delta"]["type"] == "thinking_delta"
+            && event["delta"]["thinking"] == "")
+}
+
 /// Longest span after the last real progress that keep-alives may cover once the message started.
 pub(in crate::llm) const PING_PATIENCE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -144,7 +153,7 @@ pub(in crate::llm) const PING_PATIENCE: std::time::Duration = std::time::Duratio
 pub(in crate::llm) struct ReplyProgress {
     last_progress: Option<std::time::Instant>,
     message_started: bool,
-    ping_since_progress: bool,
+    keepalive_since_progress: bool,
     text_open: bool,
     stopping: bool,
 }
@@ -157,10 +166,10 @@ impl ReplyProgress {
         } else {
             "before message start"
         };
-        let activity = if self.ping_since_progress {
-            "ping received"
+        let activity = if self.keepalive_since_progress {
+            "keep-alive received"
         } else {
-            "no ping observed"
+            "no keep-alive observed"
         };
         format!("Anthropic stream reached the idle limit {phase}; {activity} since last progress")
     }
@@ -191,12 +200,13 @@ impl ReplyProgress {
             _ => {}
         }
         if advances_event(&event) {
-            self.ping_since_progress = false;
+            self.keepalive_since_progress = false;
             self.last_progress = Some(now);
             return true;
         }
-        self.ping_since_progress |= event["type"] == "ping";
-        event["type"] == "ping"
+        let alive = keeps_alive(&event);
+        self.keepalive_since_progress |= alive;
+        alive
             && self.message_started
             && self
                 .last_progress

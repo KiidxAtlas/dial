@@ -42,6 +42,7 @@ impl TurnState<'_> {
             // regeneration bound stays turn-wide so steering cannot reopen it; each resumed round
             // receives its own step budget from `Agent::resume_round`.
             user_goal: _,
+            search_budget: _,
             harness: _,
             adapter: _,
             cancel: _,

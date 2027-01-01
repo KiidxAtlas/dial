@@ -5,9 +5,12 @@ use crate::agent::{Agent, make_session_backend, session_auth_control};
 use crate::config::types::Config;
 use crate::llm::model_config::ModelSelection;
 use crate::llm::profiles::ReasoningEffort;
+use crate::llm::provider::Backend;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The session's `/switch` selection, stored in mode state so it survives agent rebuilds and session swaps.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +192,23 @@ pub(crate) fn switched_config(
     Ok(next)
 }
 
+/// The server owner already verifies generation during startup. Check cancellation on both
+/// sides of that operation: a resident server can be reused without a cancellable wait.
+fn prepare_chat_route(backend: &mut Backend, interrupt: &Arc<AtomicBool>) -> Result<()> {
+    if interrupt.load(Ordering::SeqCst) {
+        return Err(crate::llm::Interrupted.into());
+    }
+    backend.prepare_local_model(Arc::clone(interrupt))?;
+    ensure!(
+        backend.has_resident_server(),
+        "local model exited during preparation"
+    );
+    if interrupt.load(Ordering::SeqCst) {
+        return Err(crate::llm::Interrupted.into());
+    }
+    Ok(())
+}
+
 impl Agent<'_> {
     /// The config in force for this session: the `/switch` override when set, else the configured one.
     pub fn effective_config(&self) -> &Config {
@@ -227,13 +247,16 @@ impl Agent<'_> {
             && effort.is_none()
             && !reset
             && same_model
+            && crate::llm::catalog::same_route(&current, selection)
+            && (selection.context_window.is_none()
+                || selection.context_window == current.context_window)
             && !pin_changed
             && let Some(backend) = self
                 .backend
                 .as_mut()
                 .filter(|backend| backend.is_managed_local())
         {
-            return backend.prepare_local_model(self.interrupt.clone());
+            return prepare_chat_route(backend, &self.interrupt);
         }
         let mut base = if reset {
             self.config
@@ -258,6 +281,12 @@ impl Agent<'_> {
         // during a switch. On failure, return the old process if it survived; otherwise the
         // unchanged backend can start its own server on the next prompt.
         let previous_url = if prepare_local_model {
+            // An external route cannot adopt a server; handing it one would stop the
+            // previous model even though this request cannot be prepared.
+            ensure!(
+                backend.is_managed_local(),
+                "model preparation requires a Dial-managed local model"
+            );
             self.backend
                 .as_mut()
                 .and_then(|prior| prior.take_resident_server())
@@ -276,7 +305,7 @@ impl Agent<'_> {
         });
         let commit = (|| {
             if prepare_local_model {
-                backend.prepare_local_model(self.interrupt.clone())?;
+                prepare_chat_route(&mut backend, &self.interrupt)?;
             }
             self.session.set_control_state(modes.persisted(&control))
         })();

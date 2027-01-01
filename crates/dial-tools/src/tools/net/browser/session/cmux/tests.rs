@@ -77,7 +77,7 @@ fn request_round_trips_method_params_and_result() {
     let path = dir.path().join("cmux.sock").to_string_lossy().into_owned();
     let listener = UnixListener::bind(&path).expect("bind");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         let request: Value = serde_json::from_str(&read_line(&mut reader)).expect("json request");
@@ -104,7 +104,7 @@ fn error_reply_surfaces_as_typed_remote_error() {
     let path = dir.path().join("cmux.sock").to_string_lossy().into_owned();
     let listener = UnixListener::bind(&path).expect("bind");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         let _ = read_line(&mut reader);
@@ -138,7 +138,7 @@ fn password_is_sent_before_first_request_and_err_lines_are_socket_errors() {
     let path = dir.path().join("cmux.sock").to_string_lossy().into_owned();
     let listener = UnixListener::bind(&path).expect("bind");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         assert_eq!(read_line(&mut reader).trim_end(), "auth s3cret");
@@ -159,7 +159,7 @@ fn relay_tcp_target_completes_hmac_handshake() {
     let port = listener.local_addr().expect("addr").port();
     let token = "00ff10";
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         writeln!(
@@ -199,7 +199,7 @@ fn open_split_requires_surface_id_in_result() {
     let path = dir.path().join("cmux.sock").to_string_lossy().into_owned();
     let listener = UnixListener::bind(&path).expect("bind");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = crate::tools::testkit::accept(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         let request: Value = serde_json::from_str(&read_line(&mut reader)).expect("json");

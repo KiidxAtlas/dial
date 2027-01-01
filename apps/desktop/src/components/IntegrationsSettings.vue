@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// Hooks, SSH, model profiles, computer use and the collaboration relay: the terminal's `/hooks`,
-// `/ssh`, `/profile`, `/computer` and `dial relay`. Lists come from the engine's `list_hooks`,
-// `ssh_hosts`, `get_settings` and `computer_status`; changes save through `set_setting`/
-// `reset_setting` and reload the running session. The relay is a `dial relay` process Desktop owns.
+// SSH hosts, hooks and the collaboration relay: the terminal's `/ssh`, `/hooks` and `dial relay`.
+// Lists come from the engine's `ssh_hosts`, `list_hooks` and `get_settings`; changes save through
+// `set_setting`/`reset_setting` and reload the running session. The relay is a `dial relay` process
+// Desktop owns.
 import { computed, onMounted, ref } from "vue";
 import LoadingRows from "./LoadingRows.vue";
 import ErrorNotice from "./ErrorNotice.vue";
@@ -15,8 +15,6 @@ import {
 } from "../integrations";
 import { paneError } from "../paneErrors";
 import Icon from "./Icon.vue";
-import ComputerUseSettings from "./ComputerUseSettings.vue";
-import BrowserExtensionSettings from "./BrowserExtensionSettings.vue";
 import SGroup from "./settings/SGroup.vue";
 import SRow from "./settings/SRow.vue";
 
@@ -245,48 +243,6 @@ async function restoreHost(h: SshHost, scope: "project" | "global", root: string
 
 const hostTarget = (h: SshHost) => `${h.user ? `${h.user}@` : ""}${h.host}${h.port ? `:${h.port}` : ""}`;
 
-// ── Model profiles (`/profile`) ──────────────────────────────────────────────
-interface Profile { provider?: string; model?: string; reasoning_effort?: string | null; context_window?: number | null }
-const profiles = ref<Record<string, Profile> | null>(null);
-const activeProfile = ref<string | null>(null);
-const profilesError = ref("");
-const profileBusy = ref(false);
-
-async function loadProfiles() {
-  profilesError.value = "";
-  try {
-    const [table, active] = await Promise.all([
-      engineCall<{ value?: Record<string, Profile> | null }>("get_settings", { key: "model_profiles" }),
-      engineCall<{ value?: string | null }>("get_settings", { key: "model_profile" }),
-    ]);
-    profiles.value = table.value && typeof table.value === "object" ? table.value : {};
-    activeProfile.value = typeof active.value === "string" && active.value ? active.value : null;
-  } catch (e) {
-    profilesError.value = readable(e);
-  }
-}
-
-/** Use profile `name` in this project, or with `null` go back to the selected model. */
-async function useProfile(name: string | null) {
-  if (profileBusy.value) return;
-  profileBusy.value = true;
-  try {
-    if (name) await engineCall("set_setting", { key: "model_profile", value: name, scope: "project" });
-    else await engineCall("reset_setting", { key: "model_profile", scope: "project" });
-    await applySaved().catch((e) => showToast(`Saved, but the running chat did not reload: ${readable(e)}`));
-    showToast(name ? `Using the ${name} profile in this project` : "Profile off: using the selected model");
-  } catch (e) {
-    profilesError.value = readable(e);
-  } finally {
-    profileBusy.value = false;
-  }
-  await loadProfiles();
-}
-
-const profileAbout = (p: Profile) =>
-  [p.provider && p.model ? `${p.provider}/${p.model}` : p.model, p.reasoning_effort ? `${p.reasoning_effort} reasoning` : "", p.context_window ? `${Math.round(p.context_window / 1000)}k context` : ""]
-    .filter(Boolean).join(" · ");
-
 // ── Collaboration relay (`dial relay`) ───────────────────────────────────────
 const relayBind = ref<string | null>(null);
 const relayAddress = ref("127.0.0.1:7331");
@@ -322,10 +278,7 @@ async function relay(action: "status" | "start" | "stop") {
 async function load() {
   void relay("status");
   if (!live.value) return;
-  // Profiles needs two reads; don't launch both alongside hooks, hosts and computer status.
-  const root = snapshot.value?.workspace?.root;
   await Promise.all([loadHooks(), loadHosts()]);
-  if (live.value && snapshot.value?.workspace?.root === root && !tooOld.value) await loadProfiles();
 }
 onMounted(load);
 </script>
@@ -337,7 +290,54 @@ onMounted(load);
     <SRow label="This engine cannot list hooks or SSH hosts" description="Update Dial in Settings → Updates to manage them here. Until then, /hooks and /ssh work in the terminal." />
   </SGroup>
   <template v-else>
-    <SGroup title="Lifecycle hooks" description="These programs run outside the sandbox and receive event JSON on standard input. Test a trusted command with sample input before saving.">
+    <SGroup title="SSH hosts" description="Other computers Dial can work on. Saving one doesn’t connect to it. Dial accepts a new host’s key by default; for stricter trust, check the fingerprint and add it to known_hosts first.">
+      <template #aside>
+        <button class="btn btn-secondary" :disabled="!!sshBusy" @click="loadHosts"><Icon name="refresh" :size="14" /> Refresh</button>
+      </template>
+      <ErrorNotice v-if="hostsError" title="Could not load hosts" :error="hostsError" :busy="!!sshBusy" @retry="loadHosts" />
+      <LoadingRows v-else-if="!hosts" label="Loading hosts" :rows="2" />
+      <SRow v-else-if="!hosts.length && !addingHost" label="No hosts" description="Nothing in ~/.ssh/config, and none added to Dial yet." />
+      <SRow
+        v-for="h in hosts ?? []"
+        :key="h.name"
+        :label="h.name"
+        :description="[hostTarget(h), h.key ? `key ${h.key}` : ''].filter(Boolean).join(' · ')"
+        :badge="{ label: h.origin === 'dial' ? 'Dial' : 'ssh config', title: h.source ?? 'Saved in Dial’s settings' }"
+      >
+        <button v-if="h.origin === 'dial'" class="btn btn-danger" :disabled="!!sshBusy" @click="removeHost(h)">{{ sshBusy === h.name ? "Removing…" : "Remove" }}</button>
+      </SRow>
+      <SRow v-if="hosts?.length" label="Remote files" description="Use ssh://name/path in chat. Each operation needs approval. Remote commands run outside the workspace sandbox." />
+      <SRow v-if="hosts && !addingHost" label="Add a host">
+        <button class="btn btn-secondary" :disabled="!!sshBusy" @click="addingHost = true; sshError = ''">Add host</button>
+      </SRow>
+      <SRow v-else-if="hosts" label="Add a host" stacked>
+        <form class="grid" novalidate @submit.prevent="addHost">
+          <label>Name
+            <input v-model="sshDraft.name" class="s-input mono" placeholder="build-box" autocomplete="off" spellcheck="false" />
+          </label>
+          <label>Host name or address
+            <input v-model="sshDraft.host" class="s-input mono" placeholder="10.0.0.9" autocomplete="off" spellcheck="false" />
+          </label>
+          <label>User (optional)
+            <input v-model="sshDraft.user" class="s-input mono" placeholder="ubuntu" autocomplete="off" spellcheck="false" />
+          </label>
+          <label>Port (optional)
+            <input v-model="sshDraft.port" class="s-input" inputmode="numeric" placeholder="22" autocomplete="off" />
+          </label>
+          <label class="wide">Key file (optional)
+            <input v-model="sshDraft.key" class="s-input mono" placeholder="~/.ssh/id_ed25519" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="s-note wide">Saved for all projects. A Dial host overrides the same name in ~/.ssh/config.</p>
+          <p v-if="sshError" role="alert" class="s-note bad wide">{{ sshError }}</p>
+          <div class="actions wide">
+            <button class="btn btn-secondary" type="button" :disabled="!!sshBusy" @click="addingHost = false">Cancel</button>
+            <button class="btn btn-primary" type="submit" :disabled="!!sshBusy">{{ sshBusy ? "Saving…" : "Save host" }}</button>
+          </div>
+        </form>
+      </SRow>
+    </SGroup>
+
+    <SGroup title="Hooks" description="Run your own command when something happens in Dial, such as before a tool runs. Hooks run outside the sandbox and receive the event as JSON on standard input, so only add commands you trust.">
       <template #aside>
         <button class="btn btn-secondary" :disabled="hookBusy" @click="loadHooks"><Icon name="refresh" :size="14" /> Refresh</button>
       </template>
@@ -353,7 +353,7 @@ onMounted(load);
         :badge="{ label: hookLocation, title: `hooks[${i}]` }"
       >
         <code class="cmd" :title="joinCommand(h.command)">{{ joinCommand(h.command) }}</code>
-        <button class="btn btn-secondary" :disabled="hookBusy" @click="removeHook(i)">Remove</button>
+        <button class="btn btn-danger" :disabled="hookBusy" @click="removeHook(i)">Remove</button>
       </SRow>
       <SRow v-if="hooks && !addingHook" :label="hooks.length ? 'Add another hook' : 'Add a hook'">
         <button class="btn btn-secondary" :disabled="hookBusy || !events.length" @click="addingHook = true; hookError = ''">Add hook</button>
@@ -388,77 +388,9 @@ onMounted(load);
         </form>
       </SRow>
     </SGroup>
-
-    <SGroup title="SSH hosts" description="Saving a host doesn’t connect. Dial accepts new host keys by default. Verify the fingerprint and add the key to known_hosts first for stricter trust.">
-      <template #aside>
-        <button class="btn btn-secondary" :disabled="!!sshBusy" @click="loadHosts"><Icon name="refresh" :size="14" /> Refresh</button>
-      </template>
-      <ErrorNotice v-if="hostsError" title="Could not load hosts" :error="hostsError" :busy="!!sshBusy" @retry="loadHosts" />
-      <LoadingRows v-else-if="!hosts" label="Loading hosts" :rows="2" />
-      <SRow v-else-if="!hosts.length && !addingHost" label="No hosts" description="Nothing in ~/.ssh/config, and none added to Dial yet." />
-      <SRow
-        v-for="h in hosts ?? []"
-        :key="h.name"
-        :label="h.name"
-        :description="[hostTarget(h), h.key ? `key ${h.key}` : ''].filter(Boolean).join(' · ')"
-        :badge="{ label: h.origin === 'dial' ? 'Dial' : 'ssh config', title: h.source ?? 'Saved in Dial’s settings' }"
-      >
-        <button v-if="h.origin === 'dial'" class="btn btn-secondary" :disabled="!!sshBusy" @click="removeHost(h)">{{ sshBusy === h.name ? "Removing…" : "Remove" }}</button>
-      </SRow>
-      <SRow v-if="hosts?.length" label="Remote files" description="Use ssh://name/path in chat. Each operation needs approval. Remote commands run outside the workspace sandbox." />
-      <SRow v-if="hosts && !addingHost" label="Add a host">
-        <button class="btn btn-secondary" :disabled="!!sshBusy" @click="addingHost = true; sshError = ''">Add host</button>
-      </SRow>
-      <SRow v-else-if="hosts" label="Add a host" stacked>
-        <form class="grid" novalidate @submit.prevent="addHost">
-          <label>Name
-            <input v-model="sshDraft.name" class="s-input mono" placeholder="build-box" autocomplete="off" spellcheck="false" />
-          </label>
-          <label>Host name or address
-            <input v-model="sshDraft.host" class="s-input mono" placeholder="10.0.0.9" autocomplete="off" spellcheck="false" />
-          </label>
-          <label>User (optional)
-            <input v-model="sshDraft.user" class="s-input mono" placeholder="ubuntu" autocomplete="off" spellcheck="false" />
-          </label>
-          <label>Port (optional)
-            <input v-model="sshDraft.port" class="s-input" inputmode="numeric" placeholder="22" autocomplete="off" />
-          </label>
-          <label class="wide">Key file (optional)
-            <input v-model="sshDraft.key" class="s-input mono" placeholder="~/.ssh/id_ed25519" autocomplete="off" spellcheck="false" />
-          </label>
-          <p class="s-note wide">Saved for all projects. A Dial host overrides the same name in ~/.ssh/config.</p>
-          <p v-if="sshError" role="alert" class="s-note bad wide">{{ sshError }}</p>
-          <div class="actions wide">
-            <button class="btn btn-secondary" type="button" :disabled="!!sshBusy" @click="addingHost = false">Cancel</button>
-            <button class="btn btn-primary" type="submit" :disabled="!!sshBusy">{{ sshBusy ? "Saving…" : "Save host" }}</button>
-          </div>
-        </form>
-      </SRow>
-    </SGroup>
-
-    <SGroup title="Model profiles" description="Named model setups from [model_profiles] in your settings. A profile replaces the selected model in this project until you turn it off.">
-      <template #aside>
-        <button class="btn btn-secondary" :disabled="profileBusy" @click="loadProfiles"><Icon name="refresh" :size="14" /> Refresh</button>
-      </template>
-      <ErrorNotice v-if="profilesError" title="Could not load profiles" :error="profilesError" :busy="profileBusy" @retry="loadProfiles" />
-      <LoadingRows v-else-if="!profiles" label="Loading profiles" :rows="2" />
-      <SRow v-else-if="!Object.keys(profiles).length" label="No profiles" description="Define one under [model_profiles] in config.toml to switch whole model setups at once." />
-      <SRow
-        v-for="(p, name) in profiles ?? {}"
-        :key="name"
-        :label="String(name)"
-        :description="profileAbout(p)"
-        :badge="activeProfile === name ? { label: 'In use', title: 'Active in this project' } : null"
-      >
-        <button v-if="activeProfile === name" class="btn btn-secondary" :disabled="profileBusy" @click="useProfile(null)">Turn off</button>
-        <button v-else class="btn btn-secondary" :disabled="profileBusy" @click="useProfile(String(name))">Use</button>
-      </SRow>
-    </SGroup>
   </template>
-  <ComputerUseSettings v-if="live && snapshot?.workspace" :key="snapshot.workspace.root" :root="snapshot.workspace.root" />
-  <BrowserExtensionSettings v-if="live && snapshot?.workspace" :key="`chrome:${snapshot.workspace.root}`" :root="snapshot.workspace.root" />
 
-  <SGroup title="Collaboration relay" description="Starting the relay doesn’t share a chat. It forwards encrypted rooms until you stop it or quit Dial.">
+  <SGroup title="Collaboration relay" description="Lets people join a chat you share from the terminal. Starting it shares nothing by itself; it passes encrypted rooms along until you stop it or quit Dial.">
     <SRow v-if="relayBind" label="Running" :description="`Listening on ${relayBind}`">
       <button class="btn btn-secondary" :disabled="relayBusy" @click="relay('stop')">{{ relayBusy ? "Stopping…" : "Stop" }}</button>
     </SRow>

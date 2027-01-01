@@ -438,6 +438,9 @@ struct PartialCall {
     id: String,
     name: String,
     arguments: String,
+    /// The server sent arguments of a type that cannot be a call's arguments. They must not be
+    /// dropped: the call would then run as if it had none.
+    malformed: bool,
 }
 
 #[derive(Default)]
@@ -874,7 +877,12 @@ impl Accumulator {
             Some(object @ Value::Object(_)) if slot.arguments.is_empty() => {
                 slot.arguments = object.to_string()
             }
-            _ => {}
+            None | Some(Value::Null) => {}
+            // A repeat of the arguments already received adds nothing; anything else conflicts.
+            Some(other) => {
+                slot.malformed |= !other.is_object()
+                    || serde_json::from_str::<Value>(&slot.arguments).ok().as_ref() != Some(other);
+            }
         }
         Ok((index, slot))
     }
@@ -899,7 +907,13 @@ impl Accumulator {
             .map(|call| {
                 let mut function = Map::new();
                 function.insert("name".into(), Value::String(call.name));
-                function.insert("arguments".into(), Value::String(call.arguments));
+                // A non-object is what `parse_tool_calls` reports as malformed.
+                let arguments = if call.malformed {
+                    Value::Bool(false)
+                } else {
+                    Value::String(call.arguments)
+                };
+                function.insert("arguments".into(), arguments);
                 json!({ "id": call.id, "type": "function", "function": Value::Object(function) })
             })
             .collect();

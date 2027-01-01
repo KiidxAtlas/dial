@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyFailure, localFailure, lastRequestLabel, needsModelSetup, setupAnswers, verifiedAlternatives, welcomeSteps } from "./setupState.ts";
+import { classifyFailure, turnFailure, localFailure, lastRequestLabel, needsModelSetup, setupAnswers, verifiedAlternatives, welcomeSteps } from "./setupState.ts";
 
 const model = (overrides) => ({ provider: "anthropic", modelId: "m", label: "M", configured: false, local: false, listed: false, ...overrides });
 
@@ -105,4 +105,14 @@ test('verified alternatives stay within the local boundary and skip unconfigured
 
   assert.deepEqual(verifiedAlternatives(localCurrent, all).map(m => m.modelId), ['small-local']);
   assert.deepEqual(verifiedAlternatives(cloudListed, all).map(m => m.modelId), ['big-local', 'small-local']);
+});
+
+test('a failed turn names only causes its message states', () => {
+  const title = (message, local) => turnFailure(message, local).title;
+  assert.equal(title('HTTP 401 unauthorized'), 'The provider rejected your sign-in');
+  assert.equal(title('429 usage_limit_reached'), 'The provider’s usage limit was reached');
+  assert.equal(title('Provider offline: connection refused'), 'The model can’t be reached right now');
+  assert.equal(title('Metal out of memory', true), 'The local model ran out of memory');
+  // A missing file or session is not a missing model.
+  for (const message of ['session not found', 'mystery error']) assert.deepEqual(turnFailure(message), { title: 'Dial couldn’t finish this answer' });
 });

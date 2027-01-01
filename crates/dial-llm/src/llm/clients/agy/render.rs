@@ -140,6 +140,11 @@ pub(super) fn tool_title(tool: &Value) -> String {
         .to_owned()
 }
 
+/// Bound on structured search results projected from a provider web search.
+const MAX_SEARCH_RESULTS: usize = 20;
+/// Bound on the fallback snippet attached to parsed markdown search sources.
+const MAX_SEARCH_SNIPPET_CHARS: usize = 240;
+
 /// Dial's tool name for an ACP tool `kind`, so the transcript labels, folds and counts `agy`'s
 /// tools like Dial's own tools of that kind.
 fn tool_name(kind: &str) -> &'static str {
@@ -154,8 +159,74 @@ fn tool_name(kind: &str) -> &'static str {
     }
 }
 
+fn is_web_search(update: &Value) -> bool {
+    if let Some(name) = update["name"].as_str()
+        && matches!(
+            name.to_ascii_lowercase().as_str(),
+            "search_web" | "web_search" | "google_search"
+        )
+    {
+        return true;
+    }
+    if let Some(title) = update["title"].as_str() {
+        let lower = title.to_ascii_lowercase();
+        if [
+            "search_web",
+            "web_search",
+            "web search",
+            "search web",
+            "search the web",
+            "searching the web",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return true;
+        }
+    }
+    let has_query = update["rawInput"]["query"]
+        .as_str()
+        .is_some_and(|q| !q.trim().is_empty());
+    if !has_query {
+        return false;
+    }
+    match update["kind"].as_str().unwrap_or_default() {
+        "fetch" => true,
+        "search" => {
+            let has_locations = update["locations"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty());
+            let has_fs_key = update["rawInput"].as_object().is_some_and(|obj| {
+                [
+                    "path",
+                    "paths",
+                    "pattern",
+                    "glob",
+                    "dir",
+                    "directory",
+                    "cwd",
+                    "search_path",
+                    "SearchPath",
+                ]
+                .iter()
+                .any(|key| obj.contains_key(*key))
+            });
+            !has_locations && !has_fs_key
+        }
+        _ => false,
+    }
+}
+
+fn tool_name_for(update: &Value) -> &'static str {
+    if is_web_search(update) {
+        "web_search"
+    } else {
+        tool_name(update["kind"].as_str().unwrap_or_default())
+    }
+}
+
 /// What the tool acts on, shown as its expandable arguments.
-fn tool_arguments(tool: &Value) -> Value {
+fn tool_arguments(tool: &Value, name: &str) -> Value {
     let mut arguments = serde_json::Map::new();
     let paths: Vec<&str> = tool["locations"]
         .as_array()
@@ -166,10 +237,135 @@ fn tool_arguments(tool: &Value) -> Value {
     if !paths.is_empty() {
         arguments.insert("paths".into(), json!(paths));
     }
+    if name == "web_search"
+        && let Some(query) = tool["rawInput"]["query"]
+            .as_str()
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+    {
+        arguments.insert("query".into(), json!(query));
+    }
     if let Some(input) = tool.get("rawInput").filter(|input| !input.is_null()) {
         arguments.insert("input".into(), input.clone());
     }
     Value::Object(arguments)
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !url.chars().any(|ch| ch.is_whitespace() || ch == '\\')
+}
+
+fn search_summary_snippet(text: &str) -> String {
+    let body = text
+        .split_once("\nSources:\n")
+        .map_or(text, |(before, _)| before);
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed == "---"
+            || (trimmed.starts_with("The search for ")
+                && trimmed.ends_with("returned the following summary:"))
+        {
+            continue;
+        }
+        return head_chars(trimmed, MAX_SEARCH_SNIPPET_CHARS);
+    }
+    String::new()
+}
+
+fn parse_markdown_links(text: &str, snippet: &str) -> Vec<Value> {
+    let mut results = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rest = text;
+    while let Some(open_bracket) = rest.find('[') {
+        rest = &rest[open_bracket + 1..];
+        let Some(close_bracket) = rest.find("](") else {
+            break;
+        };
+        let raw_title = &rest[..close_bracket];
+        let title = raw_title
+            .rsplit_once('[')
+            .map_or(raw_title, |(_, tail)| tail)
+            .trim();
+        let after_paren = &rest[close_bracket + 2..];
+        let Some(close_paren) = after_paren.find(')') else {
+            break;
+        };
+        let url = after_paren[..close_paren].trim();
+        rest = &after_paren[close_paren + 1..];
+        if !title.is_empty()
+            && !title.contains('\n')
+            && !title.contains(']')
+            && is_http_url(url)
+            && seen.insert(url.to_owned())
+        {
+            results.push(json!({
+                "title": title,
+                "url": url,
+                "snippet": snippet,
+            }));
+            if results.len() == MAX_SEARCH_RESULTS {
+                break;
+            }
+        }
+    }
+    results
+}
+
+fn search_evidence_data(update: &Value, text: &str) -> Option<Value> {
+    let mut results = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(items) = update["rawOutput"]["results"].as_array() {
+        for item in items {
+            let Some(url) = item["url"].as_str().map(str::trim) else {
+                continue;
+            };
+            if !is_http_url(url) || !seen.insert(url.to_owned()) {
+                continue;
+            }
+            let title = item["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or(url);
+            let snippet = item["snippet"]
+                .as_str()
+                .or_else(|| item["description"].as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            results.push(json!({
+                "title": title,
+                "url": url,
+                "snippet": head_chars(snippet, MAX_SEARCH_SNIPPET_CHARS),
+            }));
+            if results.len() == MAX_SEARCH_RESULTS {
+                break;
+            }
+        }
+    }
+    if results.is_empty() {
+        let snippet = search_summary_snippet(text);
+        if let Some((_, sources)) = text.split_once("\nSources:\n") {
+            results = parse_markdown_links(sources, &snippet);
+        } else if let Some(sources) = text.strip_prefix("Sources:\n") {
+            results = parse_markdown_links(sources, &snippet);
+        }
+        if results.is_empty() {
+            results = parse_markdown_links(text, &snippet);
+        }
+    }
+    if results.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "provider": "antigravity",
+        "note": Value::Null,
+        "cached": false,
+        "intent": "research",
+        "results": results,
+    }))
 }
 
 /// A settled tool's result: its text and diff content, else its raw output.
@@ -215,11 +411,13 @@ pub(super) fn tool_update(tools: &mut Vec<ProviderTool>, update: &Value) -> Opti
     let index = match tools.iter().position(|tool| tool.id == id) {
         Some(index) => index,
         None => {
+            let name = tool_name_for(update).to_owned();
+            let arguments = tool_arguments(update, &name);
             tools.push(ProviderTool {
                 id: id.to_owned(),
-                name: tool_name(update["kind"].as_str().unwrap_or_default()).to_owned(),
+                name,
                 summary: tool_title(update),
-                arguments: tool_arguments(update),
+                arguments,
                 result: None,
             });
             let index = tools.len() - 1;
@@ -233,9 +431,14 @@ pub(super) fn tool_update(tools: &mut Vec<ProviderTool>, update: &Value) -> Opti
     if tool.result.is_some() || !matches!(status, "completed" | "failed") {
         return None;
     }
+    let text = tool_result_text(update);
+    let data = (status == "completed" && tool.name == "web_search")
+        .then(|| search_evidence_data(update, &text))
+        .flatten();
     tool.result = Some(ProviderToolResult {
-        text: tool_result_text(update),
+        text,
         is_error: status == "failed",
+        data,
     });
     Some(tool.clone())
 }

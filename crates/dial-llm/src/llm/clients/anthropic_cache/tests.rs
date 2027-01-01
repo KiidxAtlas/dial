@@ -52,6 +52,26 @@ fn growing_history_keeps_the_previous_tail_and_four_marker_budget() {
 }
 
 #[test]
+fn tool_exchange_reuses_the_previous_request_tail_not_the_new_assistant_call() {
+    let mut first = body();
+    first["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"user","content":"temporary correction","dial_transient":true}));
+    apply(&mut first, None, false, Level::Full);
+    let mut next = body();
+    next["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant","content":[{"type":"tool_use","id":"b","name":"read","input":{}}]}),
+        json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"more"}]}),
+    ]);
+    apply(&mut next, None, false, Level::Full);
+    assert_eq!(count(&next), 4);
+    assert_eq!(next["messages"][2], first["messages"][2]);
+    assert_eq!(count(&next["messages"][3]), 0);
+    assert_eq!(count(&next["messages"][4]), 1);
+}
+
+#[test]
 fn transient_guidance_and_signed_thinking_are_never_cache_anchors() {
     let mut body = body();
     let signed = json!({"type":"thinking","thinking":"reasoning","signature":"signed"});

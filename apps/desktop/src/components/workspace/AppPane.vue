@@ -1094,7 +1094,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   background: var(--surface);
   cursor: pointer;
-  transition: background 120ms;
+  transition: background var(--dur-fast) var(--ease);
 }
 .access input::after {
   content: "";
@@ -1105,7 +1105,7 @@ onBeforeUnmount(() => {
   height: 10px;
   border-radius: 50%;
   background: var(--text-muted);
-  transition: transform 120ms;
+  transition: transform var(--dur-fast) var(--ease);
 }
 .access input:checked {
   background: var(--accent);

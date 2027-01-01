@@ -411,6 +411,72 @@ impl FrameGeometry {
         self.height = height;
     }
 
+    /// Maps a logical desktop/window rectangle (such as an AX element's bounds)
+    /// into clamped pixel coordinates `(x, y, width, height)` in this frame.
+    pub(crate) fn map_rect_to_pixels(
+        &self,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Option<(u32, u32, u32, u32)> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+            || self.width == 0
+            || self.height == 0
+        {
+            return None;
+        }
+        if self.kind == FrameKind::Identity {
+            let left = x.max(0.0).floor() as u32;
+            let top = y.max(0.0).floor() as u32;
+            let right = (x + width).max(0.0).ceil() as u32;
+            let bottom = (y + height).max(0.0).ceil() as u32;
+            return (right > left && bottom > top).then_some((
+                left,
+                top,
+                right - left,
+                bottom - top,
+            ));
+        }
+        let x2 = x + width;
+        let y2 = y + height;
+        let region = self.regions.iter().find(|r| {
+            r.width > 0.0
+                && r.height > 0.0
+                && x < r.x + r.width
+                && x2 > r.x
+                && y < r.y + r.height
+                && y2 > r.y
+        })?;
+        let left_l = x.max(region.x);
+        let top_l = y.max(region.y);
+        let right_l = x2.min(region.x + region.width);
+        let bottom_l = y2.min(region.y + region.height);
+        if right_l <= left_l || bottom_l <= top_l {
+            return None;
+        }
+        let scale_x = region.pixel_width / region.width;
+        let scale_y = region.pixel_height / region.height;
+        let left = (region.pixel_x + (left_l - region.x) * scale_x)
+            .floor()
+            .clamp(0.0, f64::from(self.width)) as u32;
+        let top = (region.pixel_y + (top_l - region.y) * scale_y)
+            .floor()
+            .clamp(0.0, f64::from(self.height)) as u32;
+        let right = (region.pixel_x + (right_l - region.x) * scale_x)
+            .ceil()
+            .clamp(0.0, f64::from(self.width)) as u32;
+        let bottom = (region.pixel_y + (bottom_l - region.y) * scale_y)
+            .ceil()
+            .clamp(0.0, f64::from(self.height)) as u32;
+        (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+    }
+
     pub(crate) fn display_metadata(&self, source: &[DesktopDisplay]) -> Vec<DesktopDisplay> {
         self.regions
             .iter()

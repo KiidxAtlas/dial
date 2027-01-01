@@ -7,6 +7,8 @@ import Icon from './Icon.vue';
 const preparing = ref('');
 const setupMessage = ref('');
 const failedStart = ref<{ repo: string; bytes: number; file?: string; message: string } | null>(null);
+/** The shared tag colour for how a model fits in memory. */
+const FIT_TAG = { fits: 'ok', tight: 'warn', wont: 'bad' } as const;
 </script>
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, watch } from "vue";
@@ -187,15 +189,28 @@ const recommendedInUse = computed(() => {
   return !!row && isCurrentConversationModel(row, chatForModel()?.model);
 });
 const recommendedAction = computed(() => {
-  const phase = recommendedSetup.phase;
+  const phase = recommendedSetup.repo === recommended.value?.repo ? recommendedSetup.phase : '';
   if (phase) return phase === "download" ? "Downloading…" : "Setting up…";
   if (recommendedCached.value) return "Use in this chat";
   return chatForModel() ? "Download & use" : "Download";
 });
-function setUp(model: SuggestedModel) {
+const chatSetupBusy = computed(() => downloadBusy.value || !!runtimeSetup.value || !!recommendedSetup.phase);
+const canUseChat = computed(() => !props.preview && section.value === 'Language models' && !!chatForModel());
+function setUp(model: SuggestedModel, cached = false) {
   const useIt = !!chatForModel();
-  void setUpRecommended(model, recommendedCached.value ? null
-    : () => downloadHub(model.repo, model.bytes, undefined, undefined, useIt ? "chat" : ""));
+  void setUpRecommended(model, cached ? null
+    : () => downloadHub(model.repo, model.bytes, model.file ?? undefined, undefined, useIt ? 'chat' : ''));
+}
+function canUseHub(repo: string, file?: string) {
+  // Hub updates do not identify the new snapshot revision. Never switch to an older cached copy.
+  return canUseChat.value && cached.value && !cached.value.some(m =>
+    m.repo === repo && (!file || m.files.some(f => f.path === file)));
+}
+function setUpHub(repo: string, bytes: number, file?: string) {
+  if (!canUseHub(repo, file)) return;
+  const pinned = catalog.find(m => m.repo === repo && m.file === (file ?? null));
+  const model = { name: file || repo, repo, file: file ?? null, revision: pinned?.revision };
+  void setUpRecommended(model, () => downloadHub(repo, bytes, file, undefined, 'chat'));
 }
 // The shared library query also searches the Hub while browsing language models.
 const hubFormat = ref<"MLX" | "GGUF">(
@@ -209,6 +224,11 @@ const SORTS: { value: HubSort; label: string }[] = [
   { value: "recent", label: "Recently updated" },
 ];
 const section = computed(() => ui.modelLibrarySection);
+/** Most people need only these; the rest sit under More. */
+const COMMON_SECTIONS = MODEL_LIBRARY_SECTIONS.slice(0, 2);
+const EXPERT_SECTIONS = MODEL_LIBRARY_SECTIONS.slice(2);
+const expert = computed(() => EXPERT_SECTIONS.includes(section.value));
+const sectionLabel = (s: string) => s === "Language models" ? "Chat models" : s;
 const images = computed(() => section.value === "Image models");
 const embeddings = computed(() => section.value === "Embedding models");
 const decisions = computed(() => section.value === "Decision models");
@@ -670,7 +690,7 @@ function finishDownload(next: DownloadStatus) {
   void loadCached();
   if (imageInstall.value && !imageInstall.value.ready) finishImageDownload(imageInstall.value, next);
   inventoryRevision.value++;
-  if (snapshot.value?.connection.state === "live") void engine.refreshModels();
+  if (snapshot.value?.connection.state === 'live' && !recommendedSetup.phase) void engine.refreshModels();
 }
 onMounted(() => {
   if (!props.preview) void refreshTransfer();
@@ -717,43 +737,41 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="library">
-    <h2>Model library</h2>
+    <h2>Local models</h2>
     <div
       class="segmented library-sections"
       role="group"
       aria-label="Model library category"
     >
-      <button
-        v-for="s in MODEL_LIBRARY_SECTIONS"
-        :key="s"
-        :aria-pressed="section === s"
-        :class="{ on: section === s }"
-        @click="ui.modelLibrarySection = s"
-      >
-        {{ s }}
-      </button>
+      <button v-for="s in COMMON_SECTIONS" :key="s" :aria-pressed="section === s" :class="{ on: section === s }"
+        @click="ui.modelLibrarySection = s">{{ sectionLabel(s) }}</button>
+      <button :aria-pressed="expert" :class="{ on: expert }" @click="expert || (ui.modelLibrarySection = 'Embedding models')">More</button>
+    </div>
+    <div v-if="expert" class="expert">
+      <div class="segmented library-sections" role="group" aria-label="More kinds of models">
+        <button v-for="s in EXPERT_SECTIONS" :key="s" :aria-pressed="section === s" :class="{ on: section === s }"
+          @click="ui.modelLibrarySection = s">{{ sectionLabel(s) }}</button>
+      </div>
     </div>
     <div class="filters">
       <input v-if="engines" type="search" v-model="query" aria-label="Search inference engines" placeholder="Search engines or formats, e.g. Muse or GGUF…" />
       <input v-else type="search" v-model="query" aria-label="Search models" placeholder="Search models…" />
     </div>
-    <p v-if="engines" class="note">Install an engine without downloading model weights. Choose it beside a compatible model in the model picker.</p>
+    <p v-if="engines" class="note">Engines are the programs that run local models. Dial offers to set one up when a model needs it, so install one here only if you want a particular one.</p>
     <p v-else-if="images" class="note">
-      Choose an image generator to assign it to the image role.
-      Your chat model stays unchanged.
+      Choose the model Dial uses to make images. Your chat model stays the same.
     </p>
     <p v-else-if="embeddings" class="note">
-      Embedding models turn text into vectors for code search and semantic memory.
-      Choosing one changes the embedding role, not your chat model.
+      These let Dial search code and memories by meaning, not just matching words.
+      Choosing one doesn’t change your chat model.
     </p>
     <p v-else-if="decisions" class="note">
-      Decision models make typed choices for the harness. Choose a compatible chat model or a dedicated decision service without changing your conversation model.
+      Dial can use a separate model for its own quick choices. This is optional, and your chat model stays the same.
     </p>
     <template v-else>
       <p class="note">
-        Download a local model for offline use. Choose MLX for Apple silicon, or
-        GGUF for a compatible local runner. Only “Download &amp; use” changes the
-        model in your session.
+        These run on this computer and work offline once downloaded.
+        “Download &amp; use” also switches this chat to that model.
       </p>
       <button
         v-if="
@@ -761,14 +779,14 @@ onBeforeUnmount(() => {
           snapshot.connection.state === 'live' &&
           (!ui.typeOpen || ui.typeMode === 'chat')
         "
-        class="btn btn-secondary"
+        class="btn btn-secondary choose-local"
         @click="
           ui.modelPickerFilter = 'on-device';
           ui.settingsOpen = false;
           ui.modelPickerOpen = true;
         "
       >
-        Choose an on-device model for this session…
+        Use a model you already have…
       </button>
     </template>
     <template v-if="(!decisions && !engines) || pending || settingUp || status?.running">
@@ -856,7 +874,7 @@ onBeforeUnmount(() => {
       <p v-else-if="capabilitySetup.loading" role="status">Checking installed engines…</p>
       <aside v-else-if="capabilitySetup.error" role="alert">
         Couldn’t check installed engines. {{ capabilitySetup.error }}
-        <button class="guide" @click="checkCapabilities(true)">Retry</button>
+        <button class="s-link" @click="checkCapabilities(true)">Retry</button>
       </aside>
       <p v-if="engineNotice" role="status">{{ engineNotice }}</p>
       <aside v-if="engineError" role="alert">{{ engineError }}</aside>
@@ -876,7 +894,7 @@ onBeforeUnmount(() => {
       <p v-if="!preview && !embeddingRoot" class="note">Open a project with a connected Dial engine to find, download, or select embedding models.</p>
       <h3>
         Available embedding models
-        <button v-if="embeddingRoot" class="guide reload" :disabled="embeddingLoading || !!embeddingBusy || !!embeddingSetup.name" @click="loadEmbeddings(true)"><Icon name="refresh" :size="13" /> Refresh</button>
+        <button v-if="embeddingRoot" class="s-link" :disabled="embeddingLoading || !!embeddingBusy || !!embeddingSetup.name" @click="loadEmbeddings(true)"><Icon name="refresh" :size="13" /> Refresh</button>
       </h3>
       <aside v-if="embeddingError" role="alert">{{ embeddingError }}</aside>
       <p v-if="embeddingNotice" class="note">{{ embeddingNotice }}</p>
@@ -913,7 +931,7 @@ onBeforeUnmount(() => {
       <p v-if="!modelRoleRoot" class="note">Open a project with a connected Dial engine to discover and select decision models.</p>
       <h3>
         Available decision models
-        <button v-if="modelRoleRoot" class="guide reload" :disabled="decisionLoading || decisionBusy" @click="loadDecisions(true)"><Icon name="refresh" :size="13" /> Refresh</button>
+        <button v-if="modelRoleRoot" class="s-link" :disabled="decisionLoading || decisionBusy" @click="loadDecisions(true)"><Icon name="refresh" :size="13" /> Refresh</button>
       </h3>
       <aside v-if="decisionError" role="alert">{{ decisionError }}</aside>
       <p v-if="decisionNotice" class="note">{{ decisionNotice }}</p>
@@ -933,7 +951,7 @@ onBeforeUnmount(() => {
           {{ model.current ? "In use" : "Use for decisions" }}
         </button>
       </article>
-      <p v-if="modelRoleRoot && !decisionPicked && !decisionLoading && !decisionError" class="note">To review or clear your assignment, open Roles &amp; presets. Without an assignment Dial uses the Quick jobs model, then the chat model.</p>
+      <p v-if="modelRoleRoot && !decisionPicked && !decisionLoading && !decisionError" class="note">To review or clear your assignment, open Roles &amp; presets. Without an assignment Dial uses the Small model, then the chat model.</p>
     </template>
     <template v-else-if="images">
       <h3>Suggested image models</h3>
@@ -955,37 +973,42 @@ onBeforeUnmount(() => {
       <AvailableModels v-if="!preview" kind="image" :query="query" :inventory-revision="inventoryRevision" />
     </template>
     <template v-else>
+      <SetupProgress v-if="recommendedSetup.phase === 'select' && runtimeSetup" :id="runtimeSetup" :name="engineName(runtimeSetup)" :line="runtimeProgress" label="Runtime setup" />
+      <p v-else-if="recommendedSetup.phase === 'select'" role="status">Preparing {{ recommendedSetup.repo }} for this chat…</p>
+      <p v-if="recommendedSetup.notice" role="status">{{ recommendedSetup.notice }}</p>
+      <p v-if="recommendedSetup.error" role="alert">{{ recommendedSetup.error }}</p>
       <section v-if="recommended" class="recommended" aria-label="Recommended model">
         <h3>Recommended for this computer</h3>
         <article>
           <div>
-            <strong>{{ recommended.name }} <span class="fit-pill fits" :title="weightFit(recommended.bytes)!.tip">Fits RAM</span></strong>
+            <strong>{{ recommended.name }} <span class="s-tag ok" :title="weightFit(recommended.bytes)!.tip">Fits RAM</span></strong>
             <p>{{ recommended.description }} · {{ size(recommended.bytes) }}<template v-if="recommendedCached"> · Downloaded</template></p>
           </div>
           <small v-if="recommendedInUse">In use</small>
-          <button v-else class="btn btn-primary" :aria-label="`${recommendedAction} ${recommended.name}`"
-            :disabled="downloadBusy || !!runtimeSetup || !!recommendedSetup.phase || (recommendedCached && !chatForModel())" @click="setUp(recommended)">{{ recommendedAction }}</button>
+          <div v-else class="s-actions row-actions">
+            <button v-if="canUseChat && !recommendedCached" class="btn btn-secondary" :disabled="chatSetupBusy"
+              @click="downloadHub(recommended.repo, recommended.bytes)">Download only</button>
+            <button class="btn btn-primary" :aria-label="`${recommendedAction} ${recommended.name}`"
+              :disabled="chatSetupBusy || (recommendedCached && !chatForModel())" @click="setUp(recommended, recommendedCached)">{{ recommendedAction }}</button>
+          </div>
         </article>
-        <SetupProgress v-if="recommendedSetup.phase === 'select' && runtimeSetup" :id="runtimeSetup" :name="engineName(runtimeSetup)" :line="runtimeProgress" label="Runtime setup" />
-        <p v-if="recommendedSetup.notice" role="status">{{ recommendedSetup.notice }}</p>
-        <p v-if="recommendedSetup.error" role="alert">{{ recommendedSetup.error }}</p>
       </section>
       <h3>
         Suggested
-        <span v-if="systemRam" class="head-tools"
+        <span v-if="systemRam" class="s-actions head-tools"
           ><span
             >{{ Math.round(systemRam / 1024 ** 3) }} GB RAM detected</span
           ></span
         >
       </h3>
       <p class="note">
-        Smallest downloads first. File size is not a memory requirement.
+        Smallest first. Running a model needs more memory than its download size.
       </p>
       <div v-if="snapshot?.appleSilicon" class="filters">
         <select aria-label="Suggested model format" v-model="format">
-          <option>All</option>
-          <option>MLX</option>
-          <option>GGUF</option>
+          <option value="All">Any format</option>
+          <option value="MLX">MLX (Apple silicon)</option>
+          <option value="GGUF">GGUF (any computer)</option>
         </select>
       </div>
       <article v-for="m in results" :key="m.repo">
@@ -994,8 +1017,8 @@ onBeforeUnmount(() => {
             >{{ m.name }}
             <span
               v-if="weightFit(m.bytes)"
-              class="fit-pill"
-              :class="weightFit(m.bytes)!.tone"
+              class="s-tag"
+              :class="FIT_TAG[weightFit(m.bytes)!.tone]"
               :title="weightFit(m.bytes)!.tip"
               >{{ weightFit(m.bytes)!.label }}</span
             ></strong
@@ -1003,20 +1026,20 @@ onBeforeUnmount(() => {
           <p>{{ m.description }} · {{ m.format }} · {{ size(m.bytes) }}<template v-if="suggestedCached(m)"> · Downloaded</template></p>
           <small>{{ m.repo }}</small>
         </div>
-        <button
-          class="btn btn-secondary"
-          :aria-label="`Download ${m.name} (${m.format})`"
-          :disabled="downloadBusy"
-          @click="downloadHub(m.repo, m.bytes)"
-        >
-          {{
-            status?.running && status.repo === m.repo && !status.file
-              ? "Downloading…"
-              : suggestedCached(m)
-                ? "Update"
-                : "Download"
-          }}
-        </button>
+        <div class="s-actions row-actions">
+          <button
+            :class="canUseChat && !m.companions?.length ? 's-link' : 'btn btn-secondary'"
+            :aria-label="`Download ${m.name} (${m.format})`"
+            :disabled="downloadBusy"
+            @click="downloadHub(m.repo, m.bytes)"
+          >
+            {{ status?.running && status.repo === m.repo && (!status.file || status.file === m.file)
+              ? 'Downloading…' : suggestedCached(m) ? 'Update' : canUseChat && !m.companions?.length ? 'Download only' : 'Download' }}
+          </button>
+          <button v-if="canUseChat && !m.companions?.length" class="btn btn-secondary" :disabled="chatSetupBusy"
+            :aria-label="`${suggestedCached(m) ? 'Use in this chat' : 'Download & use'} ${m.name} (${m.format})`"
+            @click="setUp(m, suggestedCached(m))">{{ suggestedCached(m) ? 'Use in this chat' : 'Download & use' }}</button>
+        </div>
       </article>
       <article v-if="showGlimmer">
         <div>
@@ -1033,14 +1056,14 @@ onBeforeUnmount(() => {
     <AvailableModels v-if="!preview" kind="chat" :query="query" :inventory-revision="inventoryRevision" />
     <aside v-if="cacheError" role="alert">
       Couldn’t read the local cache. {{ cacheError }}
-      <button class="guide" @click="loadCached">Retry cache scan</button>
+      <button class="s-link" @click="loadCached">Retry cache scan</button>
     </aside>
     <template v-if="cached !== null">
       <h3>
         Downloaded
-        <span class="head-tools">
+        <span class="s-actions head-tools">
           <span v-if="cached.length">{{ cached.length }} · {{ size(cachedTotal) }}</span>
-          <button class="guide reload" title="Check the Hugging Face cache again" @click="loadCached">Reload</button>
+          <button class="s-link" title="Check the Hugging Face cache again" @click="loadCached">Reload</button>
         </span>
       </h3>
       <p v-if="!cached.length">Nothing in your Hugging Face cache yet.</p>
@@ -1051,9 +1074,9 @@ onBeforeUnmount(() => {
             <strong>{{ m.repo }}</strong>
             <p>{{ size(m.bytes) }} · Downloaded</p>
           </div>
-          <div class="row-actions">
-            <button class="guide" @click="openExternal(`https://huggingface.co/${m.repo}`)">Model card ↗</button>
-            <button class="btn btn-secondary danger" :disabled="!!removing || (status?.running && status.repo === m.repo)" @click="removeCached(m)">
+          <div class="s-actions row-actions">
+            <button class="s-link" @click="openExternal(`https://huggingface.co/${m.repo}`)">Model card ↗</button>
+            <button class="btn btn-danger" :disabled="!!removing || (status?.running && status.repo === m.repo)" @click="removeCached(m)">
               Delete entire repo
             </button>
           </div>
@@ -1065,7 +1088,7 @@ onBeforeUnmount(() => {
               {{ f.path }} · {{ size(f.bytes) }}
               <p :title="f.revision">Revision {{ f.revision.slice(0, 12) }}</p>
             </div>
-            <button class="btn btn-secondary danger" :aria-label="`Remove ${f.path} at ${f.revision}`"
+            <button class="btn btn-danger" :aria-label="`Remove ${f.path} at ${f.revision}`"
               :disabled="!!removing || (status?.running && status.repo === m.repo)" @click="removeCached(m, f)">
               Remove file
             </button>
@@ -1075,8 +1098,8 @@ onBeforeUnmount(() => {
     </template>
     <h3>Browse Hugging Face</h3>
     <p v-if="online && ggufMode" class="note">
-      Download gets the best fit for your RAM. To choose a different
-      quantization, open Quants.
+      Download gets the version that best fits your memory. Open Other sizes
+      to pick a smaller or larger one.
     </p>
     <form class="filters" @submit.prevent="searchHub">
       <div
@@ -1130,7 +1153,7 @@ onBeforeUnmount(() => {
     <LoadingRows v-if="hubBusy && !hub" label="Loading models" :rows="4" />
     <aside v-if="hubError && hubError !== error" role="alert">
       {{ hubError }}
-      <button class="guide" :disabled="hubBusy" @click="searchHub">Retry Hugging Face search</button>
+      <button class="s-link" :disabled="hubBusy" @click="searchHub">Retry Hugging Face search</button>
     </aside>
     <p v-if="hub && !hub.length">
       No {{ hubFormat }} models match “{{
@@ -1149,15 +1172,15 @@ onBeforeUnmount(() => {
             <p>{{ rowFacts(m) }}<template v-if="isCached(m.id)"> · {{ ggufMode ? "Some files downloaded" : "Downloaded" }}</template></p>
             <p v-if="summary" class="size-line">
               <span>{{ summary }}</span>
-              <span v-if="fit" class="fit-pill" :class="fit.tone" :title="fit.tip"
+              <span v-if="fit" class="s-tag" :class="FIT_TAG[fit.tone]" :title="fit.tip"
                 >{{ fit.label }}</span
               >
             </p>
           </div>
-          <div class="row-actions">
+          <div class="s-actions row-actions">
             <button
               v-if="pick"
-              class="btn btn-primary"
+              :class="canUseHub(m.id, pick.file) ? 's-link' : 'btn btn-secondary'"
               :aria-label="`Download ${m.id} ${pick.label}`"
               :disabled="downloadBusy"
               @click="downloadHub(m.id, pick.bytes, pick.file)"
@@ -1177,6 +1200,8 @@ onBeforeUnmount(() => {
               }}
               {{ pick.label }}
             </button>
+            <button v-if="pick && canUseHub(m.id, pick.file)" class="btn btn-secondary" :disabled="chatSetupBusy"
+              :aria-label="`Download & use ${m.id} ${pick.label}`" @click="setUpHub(m.id, pick.bytes, pick.file)">Download &amp; use</button>
             <button
               class="btn btn-secondary"
               :disabled="preview"
@@ -1187,7 +1212,7 @@ onBeforeUnmount(() => {
                 opened?.repo === m.id
                   ? "Hide"
                   : quantCount > 1
-                    ? `Quants (${quantCount})`
+                    ? `Other sizes (${quantCount})`
                     : "Files"
               }}
             </button>
@@ -1210,7 +1235,7 @@ onBeforeUnmount(() => {
                 <strong>{{ f.label }}</strong> · {{ f.downloadSize }}
                 <template v-if="f.choice && f.fit">
                   download · {{ f.fit.estimatedMemory }} estimated RAM
-                  <span class="fit-pill" :class="f.fit.tone" :title="f.fit.tip">
+                  <span class="s-tag" :class="FIT_TAG[f.fit.tone]" :title="f.fit.tip">
                     {{ f.choice === "largest"
                       ? "Largest that fits (rough RAM estimate)"
                       : "Smaller alternative" }}
@@ -1218,8 +1243,8 @@ onBeforeUnmount(() => {
                 </template>
                 <span
                   v-else-if="f.fit"
-                  class="fit-pill"
-                  :class="f.fit.tone"
+                  class="s-tag"
+                  :class="FIT_TAG[f.fit.tone]"
                   :title="f.fit.tip"
                   >{{ f.fit.label }}</span
                 >
@@ -1229,22 +1254,19 @@ onBeforeUnmount(() => {
               <span v-if="f.split" class="note"
                 >Split model · not supported</span
               >
-              <button
-                v-else
-                class="btn btn-secondary"
-                :disabled="downloadBusy"
-                @click="downloadHub(m.id, f.size, f.path)"
-              >
-                {{
-                  status?.running && status.repo === m.id && status.file === f.path
-                    ? "Downloading…"
-                    : cached?.some(
-                        (r) => r.repo === m.id && r.files.some((c) => c.path === f.path),
-                      )
-                      ? "Update"
-                      : "Download"
-                }}
-              </button>
+              <div v-else class="s-actions row-actions">
+                <button
+                  class="btn btn-secondary"
+                  :disabled="downloadBusy"
+                  @click="downloadHub(m.id, f.size, f.path)"
+                >
+                  {{ status?.running && status.repo === m.id && status.file === f.path
+                    ? 'Downloading…'
+                    : cached?.some(r => r.repo === m.id && r.files.some(c => c.path === f.path)) ? 'Update' : 'Download' }}
+                </button>
+                <button v-if="canUseHub(m.id, f.path)" class="btn btn-primary" :disabled="chatSetupBusy"
+                  :aria-label="`Download & use ${m.id} ${f.path}`" @click="setUpHub(m.id, f.size, f.path)">Download &amp; use</button>
+              </div>
             </div>
           </template>
           <div v-else class="file">
@@ -1253,8 +1275,8 @@ onBeforeUnmount(() => {
               {{ openedOptions.summary
               }}<span
                 v-if="openedOptions.fit"
-                class="fit-pill"
-                :class="openedOptions.fit.tone"
+                class="s-tag"
+                :class="FIT_TAG[openedOptions.fit.tone]"
                 :title="openedOptions.fit.tip"
                 >{{ openedOptions.fit.label }}</span
               ></span
@@ -1274,7 +1296,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <button
-            class="guide"
+            class="s-link"
             @click="openExternal(`https://huggingface.co/${m.id}`)"
           >
             Model card ↗
@@ -1336,12 +1358,9 @@ aside {
   padding: var(--space-sm-md);
   background: var(--raised);
   border-radius: var(--radius-sm);
+}
 .embedding-result {
   white-space: pre-wrap;
-}
-}
-.guide {
-  text-decoration: underline;
 }
 .hub-row {
   flex-direction: column;
@@ -1372,10 +1391,6 @@ aside {
 .file button {
   flex: none;
 }
-.files .guide {
-  align-self: flex-start;
-  color: var(--text-muted);
-}
 .library h2 {
   margin: 0;
   font-family: var(--font-display);
@@ -1390,46 +1405,29 @@ aside {
 }
 .library h3 {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-md);
   margin: 28px 0 4px;
   padding-bottom: var(--space-sm);
-  border-bottom: 1px solid var(--border-strong);
-  font-size: var(--text-xs);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-base);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-.library h3 .reload {
-  font-size: var(--text-xs);
-  font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--text-muted);
+  color: var(--text);
 }
 .head-tools {
-  display: inline-flex;
-  gap: var(--space-md);
-  align-items: baseline;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
   font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
 }
 .row-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 55%;
   gap: var(--space-md);
-  flex: none;
-}
-.row-actions .guide {
-  color: var(--text-muted);
-  font-size: var(--text-sm);
-}
-.danger:hover:not(:disabled) {
-  color: var(--danger);
-  border-color: var(--danger);
+  flex: 0 1 auto;
 }
 .library summary {
   cursor: pointer;
@@ -1450,7 +1448,7 @@ progress {
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
-.size-line .fit-pill {
+.size-line .s-tag {
   margin-left: var(--space-xs-sm);
 }
 .file.best > span:first-child {
@@ -1462,26 +1460,12 @@ progress {
   flex-wrap: wrap;
   max-width: 100%;
 }
-.fit-pill {
-  display: inline-block;
+.s-tag {
   margin-left: var(--space-xs-sm);
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: var(--text-xs);
-  font-weight: 500;
-  vertical-align: middle;
-  border: 1px solid var(--border);
 }
-.fit-pill.fits {
-  color: var(--success, #2ea043);
-  border-color: color-mix(in srgb, var(--success, #2ea043) 35%, transparent);
-}
-.fit-pill.tight {
-  color: var(--warning);
-  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
-}
-.fit-pill.wont {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+.choose-local { max-width: 100%; white-space: normal; height: auto; min-height: 32px; justify-self: start; margin-block: var(--space-xs) var(--space-md); }
+@media (max-width: 540px) {
+  article:has(> .row-actions), .hub-head { flex-wrap: wrap; }
+  .row-actions { max-width: 100%; justify-content: flex-start; }
 }
 </style>

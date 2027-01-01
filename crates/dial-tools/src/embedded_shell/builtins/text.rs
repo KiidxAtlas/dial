@@ -101,7 +101,11 @@ fn read_input(io: &mut Io<'_>, name: &str) -> Result<Vec<u8>, String> {
         return Ok(buf);
     }
     let path = io.path(name);
-    std::fs::read(path).map_err(|e| format!("{name}: {}", err_text(&e)))
+    let mut buf = Vec::new();
+    io.open(&path)
+        .and_then(|mut file| file.read_to_end(&mut buf))
+        .map_err(|e| format!("{name}: {}", err_text(&e)))?;
+    Ok(buf)
 }
 
 fn read_text(io: &mut Io<'_>, name: &str) -> Result<String, String> {
@@ -281,6 +285,10 @@ pub(super) fn grep(io: &mut Io<'_>, args: &[String]) -> i32 {
             continue;
         }
         let resolved = io.path(target);
+        if io.shell_file(&resolved).is_some() {
+            inputs.push((target.to_owned(), Some(resolved)));
+            continue;
+        }
         let mut errors = Vec::new();
         expand(
             &resolved,
@@ -302,7 +310,7 @@ pub(super) fn grep(io: &mut Io<'_>, args: &[String]) -> i32 {
         // Lines are read one at a time, so -q returns at the first selected line without reading the
         // rest of standard input.
         let mut reader: Box<dyn BufRead + '_> = match path {
-            Some(path) => match std::fs::File::open(path) {
+            Some(path) => match io.open(path) {
                 Ok(file) => Box::new(BufReader::new(file)),
                 Err(error) => {
                     had_error = true;

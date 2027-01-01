@@ -13,7 +13,7 @@ use super::{Sender, coded, settings};
 use crate::config::Config;
 use crate::config::paths::Layout;
 use crate::ui::overlay::extensions::model::{
-    CatalogUpdate, Form, FormKind, Intent, Row, SharedProgress,
+    CatalogUpdate, Form, FormKind, Intent, Origin, Row, SharedProgress,
 };
 use anyhow::{Result, anyhow};
 use dial_protocol::ErrorCode;
@@ -62,7 +62,7 @@ fn status_row(row: &Row) -> Value {
 }
 
 fn row(row: &Row) -> Value {
-    json!({
+    let mut value = json!({
         "id": row.id,
         "title": row.title,
         "summary": row.summary,
@@ -70,7 +70,13 @@ fn row(row: &Row) -> Value {
         "origin": row.origin,
         "state": row.state,
         "details": row.details,
-    })
+    });
+    if row.origin == Origin::Curated
+        && crate::tools::integrations::mcp::catalog::saves_project_path(&row.id)
+    {
+        value["needs_project"] = json!(true);
+    }
+    value
 }
 
 /// The intent in `params.intent`, refused before anything runs when it is malformed or needs a

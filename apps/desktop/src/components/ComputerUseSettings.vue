@@ -65,7 +65,7 @@ async function setComputer(on: boolean) {
 </script>
 
 <template>
-  <SGroup title="Computer use" description="Name the app and window in chat. If Dial can’t identify it, ask for the visible windows before approving input.">
+  <SGroup title="Computer use" description="Lets Dial see and control an app you name in chat. If it can’t find the window, ask it to list the visible ones.">
     <template v-if="computer && !error && (computer.unavailable || denied.length)" #aside>
       <button class="btn btn-secondary" :disabled="busy" @click="load">Check again</button>
     </template>

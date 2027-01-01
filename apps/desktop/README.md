@@ -25,7 +25,7 @@ and launches Desktop with that engine. It opens the checkout as the workspace wi
 your installed app or engine. For manual development commands below, run `pnpm install --frozen-lockfile`
 from the repository root first, then `cd apps/desktop`.
 
-**Computer use:** In a connected project, open **Settings → Hooks & SSH → Computer use**.
+**Computer use:** In a connected project, open **Settings → Computer & Chrome → Computer use**.
 The switch updates the project’s integrations if it has its own list; otherwise it updates
 the global preference. Desktop reloads the session after saving (after the current turn if
 one is running). Enabling the tool does not grant OS permissions or approve input actions.
@@ -143,7 +143,7 @@ Open the installed `.app`, not the bare executable, before granting permissions 
 `DIAL_BIN` also selects the engine binary.
 On macOS and Linux, automatic engine discovery skips files without an execute bit. Desktop stores private state only under an absolute per-user directory; empty or relative `XDG_CONFIG_HOME` (Linux) and `APPDATA` (Windows) fall back to the home directory, never the workspace.
 
-In the model picker, choose an engine beside a downloaded chat model, then click the model to load it. Dial remembers the choice for that model. MLX checkpoints keep MLX; GGUF options depend on the architecture in the file header. On Apple Silicon, for example, Qwen2 GGUF offers llama.cpp and Atomic Engine, while Inkling 2 GGUF offers only Atomic. **Automatic** restores format-based routing where supported. When no loader is known for this platform, the menu is hidden. The first Atomic selection offers to build the pinned Metal runtime privately (requires CMake and macOS developer tools). Dial starts and stops the server itself.
+In the model picker, open the settings (gear) of a downloaded chat model and choose an engine under **Runs with**, then click the model to load it. Dial remembers the choice for that model. MLX checkpoints keep MLX; GGUF options depend on the architecture in the file header. On Apple Silicon, for example, Qwen2 GGUF offers llama.cpp and Atomic Engine, while Inkling 2 GGUF offers only Atomic. **Automatic** restores format-based routing where supported. When no loader is known for this platform, the menu is hidden. The first Atomic selection offers to build the pinned Metal runtime privately (requires CMake and macOS developer tools). Dial starts and stops the server itself.
 
 On Apple Silicon, the Model Library suggests **Inkling 2 Mini IQ2_M** for Atomic (about 9.17 GB including the DSpark draft). Intel Macs, Windows and Linux default to GGUF search and omit Apple-Silicon-only suggestions. Manual Hub browsing and cache management remain available on every platform.
 
@@ -160,8 +160,8 @@ the drawer first. Widening the window restores your previous sidebar preference.
 
 Unfiled sessions waiting for a reply appear under **Needs you** in the sidebar, and running ones under **Working**.
 Filed sessions keep their status indicator inside their folder. To browse local chat models that Dial already
-detects on disk, open the composer’s model picker and choose **Downloaded**. Model details show
-the source, folder and size. Use **Get models…** to download a library model, or reload the list
+detects on disk, open the composer’s model picker and choose **Local**. A model’s settings (gear) show
+its source, folder and size under **Files**. Use **Get models…** to download a library model, or reload the list
 after adding one outside Desktop. You can also confirm removal of an unused model from a supported store.
 
 Desktop scans connected providers when it connects and about every five minutes while a project is open. Returning to Desktop or opening the model picker also checks for updates if the last scan was at least a minute ago. Sign-ins saved by the CLI are picked up from the same Dial home; you don’t need to run `/models` or change your current model.
@@ -173,11 +173,11 @@ Open **Settings › Providers** to sign in to a subscription or save a provider 
 
 After you sign in or save a key with a project open, **Use …** switches the chat to your default model, or to the provider’s only ready model; with several, **Choose a model** opens the picker filtered to that provider. After **Use this account**, **Reconnect now** moves the open chat to that account, waiting for a running turn to end. Other open chats keep the old account until they reconnect.
 
-**Settings › Providers & accounts** lists connected providers first. **Manage** opens one provider’s controls, and **Add provider** offers an account, an API key, a local server, a custom endpoint or a CLI, one section at a time. **Local server** looks for Ollama and LM Studio at their usual addresses (or the ones set in the environment) and offers the models of a running one; neither needs a custom endpoint.
+**Settings › Models & providers** lists connected providers first; **Manage** opens one provider’s controls. Below them is one searchable list of every other provider, each with only the ways it can be connected: **Sign in**, **Add key** or both. **Other ways to connect** holds local servers, custom endpoints and CLIs. **Look for servers** checks for Ollama and LM Studio at their usual addresses (or the ones set in the environment) and offers the models of a running one; neither needs a custom endpoint.
 
 **Settings › Local models** recommends the largest suggested model that fits this computer’s memory. **Download & use** downloads it, installs its engine if needed (Dial asks first) and switches the open chat to it, even if you close Settings meanwhile. If you have moved to another chat, Dial leaves both chats’ models alone.
 
-**Antigravity CLI** appears under **Add provider › CLI**. Install Google’s `agy` CLI and run `agy` in a terminal to sign in; Dial does not manage that account. **Check CLI** checks whether the engine can list the CLI’s models and refreshes the model picker on success. This is separate from the removed Google Antigravity sign-in provider.
+**Antigravity CLI** appears under **Other ways to connect**. Install Google’s `agy` CLI and run `agy` in a terminal to sign in; Dial does not manage that account. **Check CLI** checks whether the engine can list the CLI’s models and refreshes the model picker on success. This is separate from the removed Google Antigravity sign-in provider.
 
 Choose **Remove key** to forget that endpoint’s saved API key on this computer across all projects. This does not sign you out of a subscription, change environment variables, or revoke the key at its issuer. Engines that can save keys but cannot remove them still offer **Add key** and **Replace key**. Desktop checks the engine’s `can_remove` capability rather than its version and never reads its credential store directly.
 
@@ -354,26 +354,28 @@ continues. Local builds without the release config do not contact Azure.
   sections, with search, a "changed" filter, the default beside each value and a per-setting reset.
   Each setting gets a fitting control: switch, menu, number (with bounds and "Auto"), text with
   suggestions, or a structured editor for lists and nested groups. Add and remove fields, choose a value type, then Save or Cancel without editing JSON. Save to every project or to this one (the
-  Overview's quick settings use the same choice); a value saved for the project overrides the
+  Home's quick settings use the same choice); a value saved for the project overrides the
   everywhere value. A change is written with `set_setting` and applied to the running session
   (`apply_settings`) at once, or when the running turn ends. Each row briefly says **Saved**,
   **Applies after this turn** or **Restart needed**, and a failed save names the setting. Settings
   marked "Restart" take effect once the engine restarts: a banner offers **Restart engine now**
   (during a turn it waits for the turn to end; click again to cancel). The changed list has **Reset all shown**, which asks first.
-  Credentials are never shown here; their rows link to **Settings › Providers**.
+  Credentials are never shown here; their rows link to **Settings › Providers**. **Web search**
+  shows which services searches use and saves their keys.
   The engine's **Memory** and **Connections** settings are on the **Memory** and **Hooks & SSH**
-  pages, **Learning** is a tab beside Memory, and experimental settings are under **Advanced**.
-  Screen, sound and microphone recording are on **Privacy**. A search result opens its exact row. **Overview** lists
-  what needs a look (an update, a stopped engine, no model), the quick settings, and this setup's
-  model, versions and count of changed settings.
+  pages; **Learning** and experimental settings are under **Advanced**.
+  Screen, sound and microphone recording are on **Privacy**. A search result opens its exact row. **Home** shows
+  whether a model, connectors, skills and web search are set up, with a button for each, then what
+  needs a look (an update, a stopped engine), the quick settings, versions and changed settings.
+  The menu puts setup first and keeps expert pages in a folded **Advanced** group.
   With an engine whose `get_settings` reports each value's `scope`, rows carry a **This project**
   or **Everywhere** badge for the layer that saved them, and a project value says "Overridden by
   this project" while the page saves Everywhere. Resets then remove the value from the layer that
-  set it, the Overview's quick settings keep editing a project value in the project, the
+  set it, the Home's quick settings keep editing a project value in the project, the
   "changed" count's tooltip splits project and everywhere changes, and a **this project** filter
   lists only project values. Older engines omit `scope`: no badges or project filter, and saves
   and resets use the chosen scope as before.
-  In **Overview → Back up and move settings**, export saved engine settings as JSON, optionally including
+  In **Advanced → Storage & processes → Import & export**, export saved engine settings as JSON, optionally including
   this project’s values. Import previews changes before you choose **Everywhere** or **This project**
   and apply them. Credential fields and redacted values are filtered; review the file before sharing it.
   The file names connected accounts, without credentials, so import can list the ones to connect again.
@@ -418,7 +420,7 @@ continues. Local builds without the release config do not contact Azure.
   scheduler per project, so a scheduler already running elsewhere (a Terminal tab, another window
   or a shell) is shown as such and not duplicated. **Open in Terminal instead** keeps the old
   Terminal-tab runner, which ends with its tab.
-- **Model library** (Settings, or **Get models…** in the model picker): the Language models tab lists the models in your Hugging Face cache (honoring `HF_HUB_CACHE` and `HF_HOME`). **Browse Hugging Face** lists MLX or GGUF models, most downloaded first; search by name, switch the format, or sort by trending, likes or last update. **Download** gets the whole MLX model, or for GGUF the largest single-file quantization that fits your RAM comfortably (the smallest when none does); open **Quants** or **Files** to choose another file. Downloads ask for confirmation. If the Hugging Face helper is missing, Desktop asks before installing it and a private Python runtime in app data, then resumes the selected download. Rows say **Downloaded** when the files are already in your cache. Downloading a language model does not change your session model.
+- **Local models** (Settings, or **Get models…** in the model picker): the Language models tab lists the models in your Hugging Face cache (honoring `HF_HUB_CACHE` and `HF_HOME`). **Browse Hugging Face** lists MLX or GGUF models, most downloaded first; search by name, switch the format, or sort by trending, likes or last update. **Download** gets the whole MLX model, or for GGUF the largest single-file quantization that fits your RAM comfortably (the smallest when none does); open **Quants** or **Files** to choose another file. Downloads ask for confirmation. If the Hugging Face helper is missing, Desktop asks before installing it and a private Python runtime in app data, then resumes the selected download. Rows say **Downloaded** when the files are already in your cache. Downloading a language model does not change your session model.
   Cached files and platform-filtered suggestions come from local data. The Language models tab also searches Hugging Face as soon as it opens, then looks up the size of each result. Without a connection or the helper it shows the search error and **Set up model downloads**. A size that could not be loaded says so on its row and is looked up again by the next search, or when you open **Files**. **Choose an on-device model for this session…** opens the composer’s on-device filter without changing your selection.
   Use an absolute path when overriding the cache. Desktop and the engine skip relative overrides (their working directories differ) and use the first absolute location from `HF_HUB_CACHE`, the legacy `HUGGINGFACE_HUB_CACHE`, `HF_HOME/hub`, or the normal user cache.
   **Image, Embedding, and Decision models** show choices that are ready or can be checked on a discovered route. Selecting a model runs any required check before assignment; a check may start a local runtime or use provider credits. Models requiring manual configuration are not offered here. **Roles & presets** still shows role diagnostics. Changing a role doesn't change your conversation model.
@@ -529,8 +531,8 @@ continues. Local builds without the release config do not contact Azure.
   Use the search button or <kbd>⌘/Ctrl</kbd>+<kbd>F</kbd> to find text in the open conversation,
   including reasoning and tool input or output. <kbd>Enter</kbd> and <kbd>Shift</kbd>+<kbd>Enter</kbd>
   step through individual occurrences, even within the same message.
-  Click the context meter by the send button (a small bar with the share of the window in use) to view context usage, set the current model’s token limit, or change the local-model default for this project. The local default is also in **Settings → Overview → Local model context window**, where you can save it for every project instead. Choose **Auto** to follow the model or server capacity. To summarize history without changing the limit, choose **Compact conversation** or type `/compact`.
-  In **Settings → Overview → Default reasoning level**, choose a level for new sessions or restore the inherited default. The choices come from the saved default model, even if this chat uses a different one. The composer’s reasoning controls still change only this session.
+  Click the context meter by the send button (a small bar with the share of the window in use) to view context usage, set the current model’s token limit, or change the local-model default for this project. The local default is also in **Settings → Home → Local model context window**, where you can save it for every project instead. Choose **Auto** to follow the model or server capacity. To summarize history without changing the limit, choose **Compact conversation** or type `/compact`.
+  In **Settings → Home → Default reasoning level**, choose a level for new sessions or restore the inherited default. The choices come from the saved default model, even if this chat uses a different one. The composer’s reasoning controls still change only this session.
 - **Composer**: unsent text, images and your choice of whether to process attached audio or video
   are saved locally per project and session across restarts. Answers to pending questions are
   separate: they stay in memory only for recent chats, not across restarts.
@@ -767,16 +769,14 @@ npm run typecheck
 
 ## Design system
 
-The look follows Claude's desktop app and Claude Code. The palette is warm charcoal with one
-clay accent (`#D97757`), used sparingly: the logo, the send button and the working indicator.
-Chrome is minimal: hairline borders instead of boxes, and no glows. The transcript reads like a
-terminal agent's, with `●` tool lines, `⎿` results and a `✻ Working…` line. The side panel (plan,
-changes, activity, files, terminal, browser) is hidden until it is toggled from the top bar.
+The default theme, Graphite, is neutral grey with one amber accent for what needs you or is working
+now. Every screen uses the same buttons, tabs, tags, dialog headers and notices; the
+[design standard](docs/design-standard.md) says which part to use for each job.
 
-Every colour, spacing step, radius and text size is a CSS custom property in `src/styles.css`,
-with a dark and a light set of colours; code highlighting carries both palettes.
-Icons are inline SVG, so they look the same with any font. On macOS the window uses an overlay
-title bar; the top bar, sidebar header and inspector header are drag regions.
+Colours, spacing, radii and text sizes are CSS custom properties in `src/styles.css`, with a dark
+and a light set; code highlighting carries both palettes. Icons are inline SVG, so they look the
+same with any font. On macOS the window uses an overlay title bar; the top bar, sidebar header and
+inspector header are drag regions.
 
 ## Developing against a local Dial
 

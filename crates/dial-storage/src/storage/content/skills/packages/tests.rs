@@ -19,6 +19,7 @@ fn entry(url: &str, skills: &[&str]) -> LockEntry {
         commit: "a".repeat(40),
         integrity: "b".repeat(64),
         skills: skills.iter().map(|s| s.to_string()).collect(),
+        disabled_by_default: false,
     }
 }
 
@@ -267,6 +268,7 @@ fn replaced_entry_is_detected_against_snapshot() {
         commit: "a".repeat(40),
         integrity: "b".repeat(64),
         skills: vec!["pdf".into()],
+        disabled_by_default: false,
     };
     assert!(same_entry(&entry("https://x/r.git", &["pdf"]), &package));
     let replaced = LockEntry {
@@ -328,6 +330,7 @@ fn install_update_and_remove_a_local_repository_end_to_end() {
         &registries,
         Scope::User,
         &spec,
+        false,
         &cancel,
         &mut |_| {},
     )
@@ -338,6 +341,7 @@ fn install_update_and_remove_a_local_repository_end_to_end() {
         &registries,
         Scope::Project,
         &spec,
+        false,
         &cancel,
         &mut |_| {},
     );
@@ -451,5 +455,73 @@ fn install_update_and_remove_a_local_repository_end_to_end() {
     let store = store_root(&layout);
     let leftover = fs::read_dir(&store).map(|d| d.count()).unwrap_or(0);
     assert_eq!(leftover, 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn install_disabled_keeps_package_skills_off_until_explicitly_enabled() {
+    let root = scratch("disabled-default");
+    let project = root.join("project");
+    let remote = root.join("remote");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&remote).unwrap();
+    let layout = layout(&project);
+    let write_skill = |name: &str| {
+        let dir = remote.join("skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Skill {name}\n---\nbody\n"),
+        )
+        .unwrap();
+    };
+    write_skill("alpha");
+    write_skill("beta");
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&remote)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "init"]);
+
+    let cancel = AtomicBool::new(false);
+    let spec = format!("{}", remote.display());
+    let summary = install(
+        &layout,
+        &BTreeMap::new(),
+        Scope::User,
+        &spec,
+        true,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(summary.contains("turned off"), "{summary}");
+    assert!(list_packages(&layout).unwrap()[0].disabled_by_default);
+
+    let listed = crate::storage::skills::management::installed(&layout).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed.iter().all(|(_, enabled)| !enabled),
+        "all skills should start disabled: {listed:?}"
+    );
+    assert!(crate::storage::skills::discover(&layout).is_empty());
+
+    crate::storage::skills::management::set_enabled(&layout, "alpha", true, Scope::Project)
+        .unwrap();
+    let listed = crate::storage::skills::management::installed(&layout).unwrap();
+    let state: BTreeMap<String, bool> = listed.into_iter().map(|(s, on)| (s.name, on)).collect();
+    assert_eq!(state.get("alpha"), Some(&true));
+    assert_eq!(state.get("beta"), Some(&false));
+
     let _ = fs::remove_dir_all(&root);
 }

@@ -9,7 +9,7 @@ fn slow_refresh_obeys_request_cancellation_and_releases_its_socket() {
     let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
     let (entered, rx) = mpsc::channel();
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
+        let mut socket = crate::tools::testkit::accept(&listener);
         socket
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();

@@ -534,6 +534,164 @@ fn remember_native(
 }
 
 #[test]
+fn eval_only_covers_whole_visible_bytes_after_a_real_native_read() {
+    let (root, workspace, _) = native_fixture();
+    let path = "src/lib.rs";
+    let content = std::fs::read_to_string(root.path().join(path)).unwrap();
+    let eval = call("eval", json!({}));
+    let read = read_call("second", "src/lib.rs:1-30");
+    for (stdout, visible, covered) in [
+        (content.clone(), true, true),
+        (format!("{content}\n"), true, true),
+        (content.clone(), false, false),
+        ("only summary".into(), true, false),
+    ] {
+        let mut returned = ReturnedReads::default();
+        let mut output = ToolOutput::structured(json!({"stdout":stdout}));
+        output
+            .execution
+            .eval_reads
+            .insert(path.into(), dial_core::sha256_hex(&content));
+        assert!(returned.settle_output(&eval, &output, |_| true).is_none());
+        assert!(returned.reusable(|_| true).is_empty());
+        let native = crate::tools::execute(&workspace, "read", &read.arguments, 10);
+        let pointer = returned.settle_output(&read, &native, |_| visible);
+        assert_eq!(pointer.is_some(), covered, "{stdout:?} visible={visible}");
+        if let Some(pointer) = pointer {
+            assert!(is_unchanged_read(&pointer));
+            assert!(pointer.contains(&eval.id));
+            assert!(pointer.contains(native.text.lines().next().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn verified_shell_sections_reuse_only_visible_rows_of_the_same_revision() {
+    let (root, workspace, mut returned) = native_fixture();
+    let path = "src/lib.rs";
+    let current = || std::fs::read_to_string(root.path().join(path)).unwrap();
+    let shell = call("bash", json!({"command":"cat src/lib.rs"}));
+    let render = || {
+        crate::tools::code::diagnostics::printed_sources(
+            &workspace,
+            root.path(),
+            "cat src/lib.rs",
+            &current(),
+            48_000,
+            |_| true,
+        )
+        .unwrap()
+    };
+    remember_native(&mut returned, &workspace, "earlier", path);
+    let text = render();
+    let pointer = returned
+        .printed_section(&shell, &text, |id| id == "earlier")
+        .unwrap();
+    assert!(pointer.contains("earlier"));
+    assert!(returned.reusable(|id| id == shell.id).is_empty());
+    std::fs::write(root.path().join(path), current().replace("code 2", "new 2")).unwrap();
+    assert!(
+        returned
+            .printed_section(&shell, &render(), |_| true)
+            .is_none()
+    );
+    assert!(!returned.reusable(|id| id == shell.id).is_empty());
+}
+
+#[test]
+fn verified_shell_overlap_keeps_new_rows_without_promoting_citations() {
+    let (root, workspace, mut returned) = native_fixture();
+    let command = "cat src/lib.rs";
+    let shell = call("bash", json!({"command":command}));
+    remember_native(&mut returned, &workspace, "middle", "src/lib.rs:5-25");
+    let text = crate::tools::code::diagnostics::printed_sources(
+        &workspace,
+        root.path(),
+        command,
+        &std::fs::read_to_string(root.path().join("src/lib.rs")).unwrap(),
+        48_000,
+        |_| true,
+    )
+    .unwrap();
+    let view = returned
+        .printed_section(&shell, &text, |id| id == "middle")
+        .unwrap();
+    assert!(view.contains("5-25") && view.contains("middle"));
+    assert!(view.contains("4:code 4") && view.contains("26:code 26"));
+    assert!(!view.contains("10:code 10"));
+    assert!(view.len() + 128 < text.len());
+    assert_eq!(view.lines().next(), text.lines().next());
+    returned.retain_visible(|id| id == shell.id);
+    let mut next = shell.clone();
+    next.id = "next".into();
+    let again = returned.printed_section(&next, &text, |_| true);
+    assert!(again.as_deref().unwrap_or(&text).contains("10:code 10"));
+}
+
+#[test]
+fn whole_reads_fold_verified_shell_rows_but_keep_new_rows_and_edit_witnesses() {
+    let (root, workspace, mut returned) = native_fixture();
+    let command = "sed -n 5,25p src/lib.rs";
+    let shell = call("bash", json!({"command": command}));
+    let printed: String = (5..=25).map(|n| format!("code {n}\n")).collect();
+    let section = crate::tools::code::diagnostics::printed_sources(
+        &workspace,
+        root.path(),
+        command,
+        &printed,
+        48_000,
+        |_| true,
+    )
+    .unwrap();
+    assert!(
+        returned
+            .printed_section(&shell, &section, |_| true)
+            .is_none()
+    );
+    std::fs::write(root.path().join("other.txt"), "other contents\n").unwrap();
+    for mut args in [
+        json!({"path":"src/lib.rs"}),
+        json!({"paths":["src/lib.rs", "other.txt"]}),
+    ] {
+        let store = crate::tools::Workspace::new(root.path()).unwrap();
+        let read = |args: &serde_json::Value| crate::tools::execute(&store, "read", args, 10);
+        let reuse = returned.reusable(|_| true);
+        let view = reuse.execute(&store, &args, read);
+        assert_eq!(
+            store
+                .native_read_selection(&json!({"path":"src/lib.rs:1-30"}))
+                .unwrap()
+                .witnessed_ranges,
+            [(1, 30)]
+        );
+        let full = returned.reusable(|_| false).execute(&store, &args, read);
+        assert!(!view.is_error && !full.is_error);
+        assert!(view.text.contains("4:code 4") && view.text.contains("26:code 26"));
+        assert!(
+            view.text.contains("5-25") && view.text.contains(&shell.id),
+            "{}",
+            view.text
+        );
+        assert!(full.text.contains("10:code 10") && !view.text.contains("10:code 10"));
+        eprintln!(
+            "native bytes: full={} overlap={}",
+            full.text.len(),
+            view.text.len()
+        );
+        assert!(view.text.len() + 128 < full.text.len());
+        if args["paths"].is_array() {
+            assert!(view.text.contains("1:other contents"));
+        }
+        assert_eq!(
+            view.data.unwrap()["read_reuse"]["covered"][0]["range"],
+            json!([5, 25])
+        );
+        args["fresh"] = json!(true);
+        assert_eq!(reuse.execute(&store, &args, read).text, full.text);
+    }
+}
+
+#[test]
 fn native_coverage_reuses_complete_ranges_and_executes_only_missing_gaps() {
     let (root, workspace, mut returned) = native_fixture();
     // Realistically sized rows: a pointer only replaces rows it is actually smaller than.

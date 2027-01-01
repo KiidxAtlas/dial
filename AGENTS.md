@@ -89,6 +89,8 @@ optional tiers (`make test-mlx`, `make test-smoke`); never present a skipped tie
 
 ## Desktop interaction rules
 
+Use the shared parts in the [Desktop design standard](apps/desktop/docs/design-standard.md); don't restyle a control for one screen.
+
 - Start with the user's task. Count steps from the visible starting point; don't require a menu to repeat a button or a selector to confirm the only valid preview.
 - Put the common action on the object, in place. Make hover actions keyboard reachable, and keep advanced alternatives discoverable without duplicating permanent controls.
 - Give information one primary home. Summarize progress elsewhere only when useful; preserve accessible status, errors, evidence and cancellation.

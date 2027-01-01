@@ -261,6 +261,10 @@ pub trait Tool: Send + Sync {
     /// The controller's launch mode: a print or RPC run nobody can steer or interrupt. Tools that
     /// wait without a caller-supplied bound use it to keep such waits bounded.
     fn set_unattended(&self, _unattended: bool) {}
+    /// Whether the controller has marked this session as unattended.
+    fn is_unattended(&self) -> bool {
+        false
+    }
 
     fn call(&self, ctx: &ToolContext, args: &Value) -> ToolOutput;
 
@@ -836,6 +840,12 @@ impl Registry {
                 self.adopt_mcp(false);
             }
         }
+    }
+
+    /// Attaches `config`'s servers while they are still connecting.
+    #[cfg(feature = "test-support")]
+    pub fn attach_connecting_mcp(&mut self, config: &Config) {
+        self.attach_mcp(config, super::mcp::start_connecting(config));
     }
 
     fn mount_mcp(&mut self, config: &Config, mut loaded: super::mcp::McpLoad) {

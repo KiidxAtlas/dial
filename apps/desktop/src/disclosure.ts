@@ -4,11 +4,18 @@
 import { nextTick } from 'vue';
 import { motionReduced } from './autoplay';
 
+// The same curves and times as --ease, --move and the --dur tokens in styles.css.
 export const EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+export const FAST_MS = 100;
+export const BASE_MS = 140;
+export const SLOW_MS = 200;
+/** For boxes changing size: starts gently, so rows below ease into the move. */
+export const MOVE = 'cubic-bezier(0.45, 0.05, 0.15, 1)';
 export const SHUT = { height: '0px', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 };
 
-export const openMs = (height: number) => Math.round(Math.min(340, 180 + height * 0.25));
-export const closeMs = (height: number) => Math.round(openMs(height) * 0.8);
+/** Tall content takes longer, so rows below never race past. */
+export const openMs = (height: number) => Math.round(Math.min(320, 220 + height * 0.25));
+export const closeMs = (height: number) => Math.round(openMs(height) * 0.9);
 export const still = (el: Element) => motionReduced.value || typeof el.animate !== 'function';
 
 /** The box as it is now, including any height animation in progress. */
@@ -29,7 +36,7 @@ function glide(el: HTMLElement, from: number, to: number, done?: () => void) {
   const motion = el.animate(
     // A clamp's max-height would otherwise cut the animated height short.
     [{ height: `${from}px`, maxHeight: 'none' }, { height: `${to}px`, maxHeight: 'none' }],
-    { duration: (to > from ? openMs : closeMs)(Math.abs(to - from)), easing: EASE, fill: 'forwards' },
+    { duration: (to > from ? openMs : closeMs)(Math.abs(to - from)), easing: MOVE, fill: 'forwards' },
   );
   gliding.set(el, motion);
   motion.onfinish = () => {
@@ -103,7 +110,7 @@ export function moveBlocks(blocks: HTMLElement[], opening: boolean, done: () => 
   const duration = (opening ? openMs : closeMs)(moved);
   const motions = plans.map(({ el, full }) => {
     clip(el, true);
-    return el.animate(opening ? [SHUT, full] : [full, SHUT], { duration, easing: EASE, fill: 'forwards' });
+    return el.animate(opening ? [SHUT, full] : [full, SHUT], { duration, easing: MOVE, fill: 'forwards' });
   });
   const stop = () => {
     motions.forEach(motion => motion.cancel());

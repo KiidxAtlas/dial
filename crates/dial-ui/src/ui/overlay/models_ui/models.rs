@@ -3972,7 +3972,7 @@ impl ModelOverlay {
             return (
                 vec![Span::styled(
                     format!(
-                        " {} ({role}): {} · reasoning: {reasoning} · {}",
+                        " {}: {} · reasoning: {reasoning} · {}",
                         role_label(role),
                         status
                             .and_then(|status| status.effective.as_deref())
@@ -4078,7 +4078,7 @@ impl ModelOverlay {
             format!(
                 "assigned to: {}",
                 used.iter()
-                    .map(|role| format!("{} ({role})", role_label(role)))
+                    .map(|role| role_label(role))
                     .collect::<Vec<_>>()
                     .join(", ")
             )

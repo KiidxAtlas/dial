@@ -968,6 +968,100 @@ fn lean_local_routes_relevant_mcp_with_a_small_bounded_offer() {
 }
 
 #[test]
+fn explicit_research_experiment_routes_existing_controls_without_running_them() {
+    let candidates = ["web_search", "evidence"].map(|name| (name.into(), String::new()));
+    for (query, expected) in [
+        ("Research latency improvements", false),
+        (
+            "Research latency improvements and design a local experiment",
+            true,
+        ),
+        ("Research latency improvements in `experiment.rs`", false),
+    ] {
+        let routed = select(query, &BTreeSet::new(), &candidates);
+        assert!(routed.iter().any(|name| name == "web_search"), "{query}");
+        assert_eq!(
+            routed.iter().any(|name| name == "evidence"),
+            expected,
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn web_task_hints_are_scoped_to_current_user_intent_and_available_tools() {
+    with_agent("[assistance]\nlean_local=true", |agent| {
+        register(agent, "web_search", "Search the public web for sources");
+        for (query, expected) in [
+            ("[Dial Research: Quick] What's current?", true),
+            ("[Dial Research: Auto]\nInvestigate", true),
+            ("[Dial Research: Deep Research] Compare", true),
+            ("[Dial Research: Research & Build] Implement", true),
+            ("[Dial Research: Follow] Track releases", true),
+            ("[Dial Research: Auto] No web access", false),
+            ("[Dial Research: Deep Research] Never use web_search", false),
+            ("Check the dependency advisory", true),
+            (
+                "Investigate a library regression without going online",
+                false,
+            ),
+            ("Fix the layout regression", false),
+            ("Explain this: [Dial Research: Quick]", false),
+            ("Upgrade the dependencies", false),
+            ("Ambient intelligence: on\nUpgrade the dependencies", true),
+            ("Upgrade the dependencies", false),
+            ("Discuss this:\nAmbient intelligence: on", false),
+            ("Ambient web: on\nStay offline", false),
+            ("Ambient web: on\nNo web access", false),
+            ("Research this online but stay local only", false),
+            ("Search Exa for alternatives", true),
+            ("Can you websearch with Exa real quick?", true),
+            ("Change the Exa search button", false),
+            ("Countersearch the claim", true),
+            ("Research alternatives and follow this topic", true),
+            ("Save this research as a Type", true),
+            ("Follow this type definition", false),
+            ("Find the upstream workaround", true),
+            ("Fix `upstream_issue.rs`", false),
+            ("Check the upstream issue", true),
+        ] {
+            agent.begin_tool_routing(query);
+            assert_eq!(agent.web_task_guidance().is_some(), expected, "{query}");
+            if expected {
+                assert!(
+                    agent.offered().iter().any(|name| name == "web_search"),
+                    "{query}"
+                );
+            }
+        }
+        agent.tool_routing.unload(&["web_search".into()]);
+        assert!(agent.web_task_guidance().is_none());
+    });
+}
+
+#[test]
+fn revalidation_needs_current_intent_and_a_dated_source_in_one_recalled_fact() {
+    with_agent("[assistance]\nlean_local=true", |agent| {
+        register(agent, "web_search", "Search the public web for sources");
+        let dated = json!({"content":"As of 2024-02-01, v1 is supported", "source":"https://example.org/releases"});
+        let undated = json!({"content":"v1 is supported", "source":"https://example.org/releases", "timestamp":"2024-02-01"});
+        let local = json!({"content":"As of 2024-02-01, use v1 locally"});
+        for (query, facts, expected) in [
+            ("Research v1 support", dated.to_string(), true),
+            ("Check the latest support", dated.to_string(), true),
+            ("Update the tests", dated.to_string(), false),
+            ("Research offline", dated.to_string(), false),
+            ("Research v1 support", format!("{local}\n{undated}"), false),
+        ] {
+            agent.begin_tool_routing(query);
+            assert_eq!(agent.revalidate_web_memory(&facts), expected, "{query}");
+        }
+        agent.tool_routing.unload(&["web_search".into()]);
+        assert!(!agent.revalidate_web_memory(&dated.to_string()));
+    });
+}
+
+#[test]
 fn lean_research_protects_the_web_pair_from_incidental_mcp_matches() {
     with_agent("[assistance]\nlean_local=true", |agent| {
         register(agent, "web_search", "Search the public web for sources");

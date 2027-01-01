@@ -4,7 +4,8 @@ import { computed, onMounted, ref, watch } from "vue";
 import LoadingRows from "./LoadingRows.vue";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { installPercent } from "../modelDownloadProgress";
-import { diagnosticsApi, restartQueued, restartWhenIdle, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
+import { diagnosticsApi, openExternal, restartQueued, restartWhenIdle, showToast, snapshot, type EngineChoice, type EngineOrigin, type StartupReport } from "../bridge";
+import { DISCORD_INVITE_URL, openFeedbackPrompt } from "../feedbackPrompt";
 import type { OpenSnapshot } from "../types";
 import {
   checkApp,
@@ -325,6 +326,19 @@ async function copyReport() {
     <template v-else>
       <SRow v-for="w in startup?.warnings ?? []" :key="w" label="Warning" :description="w" />
     </template>
+  </SGroup>
+
+  <SGroup title="Feedback & Community" description="Help guide what we fix and build next, or chat with us and other Dial users.">
+    <SRow label="Share feedback" description="Tell us what should improve in Dial or what’s working well.">
+      <button class="btn btn-secondary" @click="openFeedbackPrompt(true)">
+        <Icon name="chat" :size="14" /> Send feedback…
+      </button>
+    </SRow>
+    <SRow label="Dial Discord" description="Join the community server for updates, tips, and direct discussion.">
+      <button class="btn btn-secondary" @click="openExternal(DISCORD_INVITE_URL)">
+        Join Discord <Icon name="external" :size="13" />
+      </button>
+    </SRow>
   </SGroup>
 
   <p class="s-note">

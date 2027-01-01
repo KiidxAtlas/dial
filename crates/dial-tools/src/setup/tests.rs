@@ -1,4 +1,43 @@
 use super::*;
+
+#[test]
+fn mlx_replacement_restores_the_previous_environment_on_failure() {
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let env = dir.join(".venv");
+    fs::create_dir(&env).unwrap();
+    fs::write(env.join("pyvenv.cfg"), "old").unwrap();
+    fs::write(dir.join("uv.lock"), "old lock").unwrap();
+    fs::write(dir.join("dial_worker.py"), "old worker").unwrap();
+    for workers in [false, true] {
+        let result = replace_runtime(dir, workers, || -> Result<()> {
+            assert!(!env.exists());
+            assert_eq!(dir.join("dial_worker.py").exists(), !workers);
+            fs::create_dir(&env)?;
+            fs::write(env.join("pyvenv.cfg"), "broken")?;
+            write_runtime_manifest(dir)?;
+            anyhow::bail!("import failed")
+        });
+        assert!(format!("{:#}", result.unwrap_err()).contains("import failed"));
+        assert_eq!(fs::read_to_string(env.join("pyvenv.cfg")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(dir.join("uv.lock")).unwrap(), "old lock");
+        assert_eq!(
+            fs::read_to_string(dir.join("dial_worker.py")).unwrap(),
+            "old worker"
+        );
+        assert!(!dir.join("pyproject.toml").exists());
+    }
+    replace_runtime(dir, false, || {
+        fs::create_dir(&env)?;
+        fs::write(env.join("pyvenv.cfg"), "new")?;
+        write_runtime_manifest(dir)
+    })
+    .unwrap();
+    assert_eq!(fs::read_to_string(env.join("pyvenv.cfg")).unwrap(), "new");
+    assert_eq!(fs::read(dir.join("uv.lock")).unwrap(), UV_LOCK);
+}
+
 #[test]
 fn upgrades_managed_worker_without_touching_custom_workers() {
     let root = tempfile::tempdir().unwrap();

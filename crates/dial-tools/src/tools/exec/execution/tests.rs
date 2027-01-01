@@ -192,6 +192,96 @@ fn shell_call(
 
 #[cfg(unix)]
 #[test]
+fn oversized_sleep_yields_to_handoff_exit_without_consuming_it() {
+    use serde_json::json;
+    let (dir, ws) = crate::tools::testkit::workspace();
+    let ws = ws
+        .without_sandbox()
+        .with_shell_backend(crate::config::types::ShellBackend::System);
+    let mut config = crate::config::types::Config::default();
+    config.shell.auto_background_secs = 1;
+    config.shell.bash_timeout_secs = 60;
+    let registry = shell_registry(&config);
+    registry.get("bg").unwrap().set_unattended(true);
+    let moved = shell_call(
+        &ws,
+        &config,
+        &registry,
+        "bash",
+        json!({"command":"sleep 1.5; exit 7"}),
+        false,
+    );
+    assert!(!moved.is_error, "{}", moved.text);
+    config.shell.auto_background_secs = 120;
+    let started = std::time::Instant::now();
+    let skipped = shell_call(
+        &ws,
+        &config,
+        &registry,
+        "bash",
+        json!({"command":"sleep 900; touch marker", "timeout":1000}),
+        false,
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{}",
+        skipped.text
+    );
+    assert!(
+        skipped.is_error && skipped.execution.process.is_none(),
+        "{}",
+        skipped.text
+    );
+    assert!(!dir.path().join("marker").exists());
+    let owner = registry.get("bg").unwrap();
+    assert!(owner.awaited_work().is_empty());
+    assert!(
+        owner
+            .drain_notifications()
+            .iter()
+            .any(|event| event.kind == "complete")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unattended_shell_only_redirects_detached_launch_and_reports_managed_pid() {
+    use serde_json::json;
+    let (dir, ws) = crate::tools::testkit::workspace();
+    let ws = ws
+        .without_sandbox()
+        .with_shell_backend(crate::config::types::ShellBackend::System)
+        .with_bash_interceptor(Default::default(), vec!["bash".into()]);
+    let config = crate::config::types::Config::default();
+    let registry = shell_registry(&config);
+    let owner = registry.get("bg").unwrap();
+    let call = |args| shell_call(&ws, &config, &registry, "bash", args, false);
+    let script = json!({"command":"cat <<'EOF' > marker\nsetup\nEOF\nnohup true >log 2>&1 </dev/null &\necho $!"});
+    owner.set_unattended(true);
+    let skipped = call(script.clone());
+    assert!(
+        skipped.is_error && !dir.path().join("marker").exists(),
+        "{}",
+        skipped.text
+    );
+    let started = call(json!({"command":"sleep 30", "background":true}));
+    assert!(!started.is_error, "{}", started.text);
+    let data = started.data.unwrap();
+    let job = data["background_job"].as_str().unwrap();
+    let pid = data["pid"].as_u64().unwrap();
+    assert!(pid > 0 && started.text.contains(&pid.to_string()));
+    assert!(owner.kill_job(job).is_ok());
+    owner.set_unattended(false);
+    let attended = call(script);
+    assert!(
+        !attended.is_error && dir.path().join("marker").exists(),
+        "{}",
+        attended.text
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn foreground_bash_reports_running_test_totals() {
     let (_dir, ws) = crate::tools::testkit::workspace();
     let ws = ws.without_sandbox();

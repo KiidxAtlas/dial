@@ -2,8 +2,8 @@
 //! HTML fallback and the keyless HTML scrapers (Startpage, Mojeek, Ecosia).
 //!
 //! Every provider is a pure request builder plus a pure response parser. [`search`] performs the
-//! HTTP exchange through the guarded [`Client`]. API keys are read from
-//! environment variables, travel only in headers (Google CSE: its query string) to the provider's
+//! HTTP exchange through the guarded [`Client`]. API keys come from
+//! environment variables or Dial's saved credentials ([`keys`]), travel only in headers (Google CSE: its query string) to the provider's
 //! own https origin, and never appear in results, errors or logs.
 
 mod apis;
@@ -11,6 +11,7 @@ use apis::{anthropic, codex, deepseek, gemini, kimi, openai, xai};
 mod domains;
 mod grounded;
 mod json_apis;
+mod keys;
 mod ollama;
 mod openrouter;
 mod perplexity;
@@ -22,7 +23,7 @@ mod searxng;
 mod synthetic;
 mod tinyfish;
 pub use domains::DomainFilter;
-pub use grounded::saved_key;
+pub use keys::{SEARCH_KEYS, SearchKey, auto_order, search_credential};
 pub(super) use public::dedup_key;
 
 use super::content;
@@ -321,6 +322,7 @@ pub struct Query<'a> {
     pub limit: usize,
     pub recency: Option<Recency>,
     pub today: i64,
+    pub intent: Option<super::strategy::Intent>,
     pub filter: &'a domains::DomainFilter,
 }
 
@@ -371,8 +373,8 @@ pub struct Found {
 }
 
 /// Providers to try, in order, for a setting (`web.search_provider` or a per-call override). An empty
-/// setting or `auto` selects every provider whose environment is configured, in [`AUTO_ORDER`]. A named
-/// provider is used alone and fails clearly when its environment is incomplete.
+/// setting or `auto` selects every provider whose key or address is configured, in [`AUTO_ORDER`]. A named
+/// provider is used alone and fails clearly when its configuration is incomplete.
 pub fn chain(setting: &str, env: Env) -> Result<Vec<Provider>, String> {
     match setting.trim() {
         "" | "auto" => Ok(AUTO_ORDER
@@ -398,9 +400,16 @@ pub fn chain(setting: &str, env: Env) -> Result<Vec<Provider>, String> {
                 .filter(|variable| !configured(env, variable))
                 .collect();
             if !missing.is_empty() {
+                let missing_names = missing.join(" and ");
+                let how = if missing.iter().all(|variable| keys::savable(variable)) {
+                    format!(
+                        "an API key: the user can add one in Dial Desktop under Settings > Web search, run `dial auth key set`, or set {missing_names} before starting Dial"
+                    )
+                } else {
+                    format!("{missing_names} set in the environment")
+                };
                 return Err(format!(
-                    "search provider {name} needs {} set in the environment; do not retry until configured. Use provider=auto for configured providers and keyless fallbacks",
-                    missing.join(" and ")
+                    "search provider {name} needs {how}; do not retry until configured. Use provider=auto for configured providers and keyless fallbacks"
                 ));
             }
             Ok(vec![provider])

@@ -60,7 +60,7 @@ function taskClass(status: string) {
   height: 100%;
   border-radius: 2px;
   background: var(--success);
-  transition: width 300ms var(--ease);
+  transition: width var(--dur-slow) var(--ease);
 }
 .tasks {
   list-style: none;

@@ -1002,3 +1002,62 @@ fn explicit_loading_keeps_large_eligible_selections_and_complete_receipts() {
         },
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn exact_builtin_lookups_do_not_wait_for_connecting_mcp_servers() {
+    // `sleep` never answers `initialize`, so the server stays connecting until its budget ends.
+    let servers: crate::config::types::Config = toml::from_str(
+        "[mcp.slow]\nprogram=\"/bin/sleep\"\nargs=[\"30\"]\nconnect_timeout_secs=5\n",
+    )
+    .unwrap();
+    with_agent("", |agent| {
+        let mut config = agent.config.clone();
+        config.mcp = servers.mcp;
+        agent.ext.attach_connecting_mcp(&config);
+        assert!(
+            agent.ext.mcp_connecting().is_some(),
+            "fixture must be connecting"
+        );
+        for query in ["read.file", "select:read.file,grep", "select:search.text"] {
+            let output = dispatch_query(agent, query);
+            assert!(!output.is_error, "{query}: {}", output.text);
+            assert!(agent.ext.mcp_connecting().is_some(), "{query} waited");
+        }
+        for name in ["read.file", "grep", "search"] {
+            assert!(!agent.awaits_mcp(name), "{name}");
+        }
+        assert!(agent.awaits_mcp("mcp__slow__run"));
+
+        let output = dispatch_query(agent, "select:mcp__slow__run");
+        assert!(
+            agent.ext.mcp_connecting().is_none(),
+            "an unknown name waits"
+        );
+        let result: Value = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(result[0]["status"], "unavailable");
+        let next = result[0]["next"].as_str().unwrap();
+        assert!(next.contains("unavailable servers: slow"), "{next}");
+    });
+}
+
+#[test]
+fn an_excluded_builtin_is_reported_as_excluded_not_unknown() {
+    with_agent("", |agent| {
+        agent.modes.launch.tools = Some(["tool_search", "glob"].map(str::to_owned).into());
+        let output = dispatch_query(agent, "select:search.text,no_such_tool");
+        let result: Value = serde_json::from_str(&output.text).unwrap();
+        assert!(
+            result[0]["next"]
+                .as_str()
+                .unwrap()
+                .contains("allowlist excludes it")
+        );
+        assert!(
+            result[1]["next"]
+                .as_str()
+                .unwrap()
+                .contains("not an eligible tool name")
+        );
+    });
+}

@@ -34,6 +34,7 @@ fn run_with(
             stdin,
             stdout: &mut out,
             stderr: &mut err,
+            fds: &[],
             declined: None,
         };
         let code = f(&mut io, &args);

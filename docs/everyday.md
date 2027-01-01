@@ -33,9 +33,17 @@ With **Motion** on, animated backgrounds keep moving on battery power. Canvas ar
 
 Use **Find in conversation** (⌘F or Ctrl+F, also under **View options**) for the request outline. Jump to a request, step back or forward, or mark the selected request with the bookmark button. Stars are local to this workspace and chat. Scrolling up pauses automatic following; use the down arrow to return to the latest reply. In long finished answers, use the chevrons to collapse individual sections. Find still searches the original message.
 
-In Desktop, **Related** links requests with distinctive words in common. **Pause display** holds the incoming reply without stopping generation. Resume to catch up in place, or use **New text** to jump to the end. Completion releases the pause.
+In Desktop, **Related** links requests with distinctive words in common. Scroll up to stop following a reply; **New text** or **Latest** takes you back to the end.
 
-Long answers with enough supporting paragraphs offer three reading depths. **Essential** shows excerpts including the opening, section leads and ending. **Conversational** adds supporting paragraphs. **In depth** shows the original answer and is the default. Expand a gap in place to see the omitted paragraphs. These are excerpts, not summaries: check the full text for qualifications. Copy and Find still use the original.
+Everything Dial does for one answer sits on a single work line above it. While Dial works, the line shows the plan's steps, its latest note and the current action. Only steps from your current request are listed. When the answer arrives, the line folds to its result, such as **Changed 2 files, 12 tests passed**. Click it to see the notes, files and checks; the remaining calls share one line per step, and opening a call shows its command and output. A command that failed on the way is counted there instead of marking the whole answer as failed. A check that still fails always stays visible. Plan steps are kept only while the chat stays open. Approvals, errors and your own messages always stay outside the line.
+
+When Dial asks a question, it appears in the plan step that needs it. If there is one question with one answer, clicking a choice sends it. If you typed something or added an image first, choose **Answer** to send both. Questions with several parts or several choices always wait for **Answer**. If you have scrolled up or the window is short, the question appears above the message box instead.
+
+If an answer fails, its card names the cause when the error states one, and always shows the original message. **Try again** sends the same prompt again. **Use another model** opens the model list. When another model answered recently, you can switch to it and retry in one step.
+
+Files a turn changed are listed under its answer, followed by its checks. **Undo files** puts them back as they were before that turn, after you confirm; the chat stays. It is unavailable while Dial is working. If a file changed again since, Dial opens it for review instead. **Details** shows the evidence and saved checkpoints.
+
+Files, folders and web addresses named in an answer open with a click, in plain text or inline code. `src/app.ts:12` opens at line 12. A shortened name such as `app.ts` finds the matching project file, and asks when there are several. Folders open in your file manager. Images inside the project show in the answer. Files outside the project stay closed.
 
 Hover over a message or tab to its actions. Expand an attachment for its staging details or a command for its output. A past check result isn't a fresh verification. During [voice mode](voice.md), the input history shows recent levels, not a recording. Draft words can change before sending. The microphone and end controls stay in the dock.
 
@@ -95,8 +103,8 @@ The text stays in the prompt. After sending, recognized file mentions open in Fi
 In Desktop, expand a changed-file count or deferred completion in the chat to read the
 original notice. Chat search reveals matching text even when the notice is collapsed.
 
-In Desktop, expand **Turn results** while a reply is running to read earlier results in
-the same chat. These are recorded outcomes, not fresh checks. Wait for the reply to
+In Desktop, open **Details** under an answer, then **Recorded results & checkpoints**, to read
+the chat's earlier results. These are recorded outcomes, not fresh checks. Wait for a running reply to
 finish before comparing or restoring checkpoint files. **Recorded details** expands the
 full record behind the highlights. In **Checkpoint review**, choose a filename to see
 its changes; each row shows the folder beside the name and the full path on hover.

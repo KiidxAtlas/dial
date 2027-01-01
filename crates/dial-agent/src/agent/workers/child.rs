@@ -41,7 +41,9 @@ pub(in crate::agent) struct Grant<'a> {
 fn initial_messages(env: Env, job: &Job<'_>, names: &[String]) -> Vec<Value> {
     let mut system = job.system(env.workspace.root(), names);
     if job.spec.mutates {
-        system.push_str(crate::agent::prompts::system::CODE_COMMENTS);
+        if env.config.habits.comment_style {
+            system.push_str(crate::agent::prompts::system::CODE_COMMENTS);
+        }
     } else if job.spec.name == "reviewer" {
         system.push_str(crate::agent::prompts::system::COMMENT_REVIEW);
     }
@@ -314,7 +316,11 @@ fn full_schemas(env: Env, names: &[String]) -> Result<Vec<Value>> {
                 if crate::storage::memory_backend::schema(&env.config.memory).is_some() =>
                 crate::storage::memory_backend::schema(&env.config.memory).context("selected memory backend does not offer this tool"),
             n if config::tools::BUILTIN.contains(&n) => {
-                Ok(tools::schemas(&[n], env.workspace.edit_mode())?.remove(0))
+                let mut schema = tools::schemas(&[n], env.workspace.edit_mode())?.remove(0);
+                if n == "bash" {
+                    tools::exec::shell::hide_unavailable_parameters(&mut schema, &env.config.shell);
+                }
+                Ok(schema)
             }
             n if env.ext.contains(n) => env
                 .ext

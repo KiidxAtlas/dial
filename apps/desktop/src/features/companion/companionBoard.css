@@ -78,10 +78,8 @@
 .companion-section-head { display: flex; align-items: baseline; gap: var(--space-sm); margin-bottom: var(--space-xs); }
 .companion-section-head h3 {
   color: var(--text-muted);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .companion-section-head .companion-tally { color: var(--text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .companion-empty { padding: var(--space-sm) 0; color: var(--text-faint); font-size: var(--text-sm); }

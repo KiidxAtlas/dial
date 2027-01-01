@@ -207,9 +207,26 @@ impl Agent<'_> {
                 Err(error) => return refused(&error),
             },
         };
-        // Discovery covers every configured server, so it waits for any still connecting.
-        self.ext.adopt_mcp(true);
-        let entries = self.public_discovery(selected.is_none() && listing.is_none());
+        // A listing or capability search covers every configured server, so it waits for any still
+        // connecting. Exact names that already resolve do not.
+        self.ext.adopt_mcp(false);
+        let full_help = selected.is_none() && listing.is_none();
+        let mut entries = self.public_discovery(full_help);
+        let resolved = |name: &str| {
+            !self.awaits_mcp(name)
+                || entries
+                    .iter()
+                    .any(|(key, item)| item.label(key).matches(name))
+        };
+        let settled = listing.is_none()
+            && match &selected {
+                Some(names) => names.iter().all(|name| resolved(name)),
+                None => resolved(query.trim()),
+            };
+        if !settled {
+            self.ext.adopt_mcp(true);
+            entries = self.public_discovery(full_help);
+        }
         let render = |agent: &Self,
                       name: &str,
                       item: &crate::agent::run::tool_exposure::public_discovery::Entry,
@@ -398,7 +415,8 @@ impl Agent<'_> {
             return refused(&format!("persisting tool references: {error:#}"));
         }
         matches.extend(unknown.into_iter().map(|name| {
-            json!({"name":name,"status":"unavailable","enabled_next_round":false,"next":"not an eligible tool name; search by capability or list the catalog with `*`"})
+            let next = self.unavailable_reason(&name);
+            json!({"name":name,"status":"unavailable","enabled_next_round":false,"next":next})
         }));
         ToolOutput {
             execution: Default::default(),
@@ -406,6 +424,22 @@ impl Agent<'_> {
             text: json!(matches).to_string(),
             is_error: false,
         }
+    }
+
+    /// Why an exact name did not resolve, and what to do instead.
+    fn unavailable_reason(&self, name: &str) -> String {
+        if self.ext.contains(name) || crate::agent::run::public_tools::is_builtin_name(name) {
+            return "a known tool, but the current mode, registration or tool allowlist excludes it; use another eligible tool".into();
+        }
+        if name.starts_with("mcp__")
+            && let Some(servers) = self.ext.mcp_unavailable()
+        {
+            return format!(
+                "no connected MCP server offers it; unavailable servers: {}. Check `mcp` action=list",
+                servers.join(", ")
+            );
+        }
+        "not an eligible tool name; search by capability or list the catalog with `*`".into()
     }
 
     pub(super) fn load_tools(&mut self, call: &ToolCall) -> ToolOutput {
@@ -427,7 +461,7 @@ impl Agent<'_> {
         if requested
             .iter()
             .chain(&unload)
-            .any(|name| !self.ext.contains(name) && self.ext.mcp_connecting().is_some())
+            .any(|name| self.awaits_mcp(name))
         {
             self.ext.adopt_mcp(true);
         }

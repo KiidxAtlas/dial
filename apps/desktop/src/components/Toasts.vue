@@ -71,7 +71,7 @@ function resume(event: Event, id: number) {
           :aria-expanded="expanded" :aria-label="expanded ? 'Collapse notifications' : `Show ${hidden} earlier notifications`"
           @click="expanded = !expanded">{{ expanded ? 'Less' : `+${hidden}` }}</button>
         <button v-if="t.action" class="action" @click="runToastAction(t.id)">{{ t.action.label }}</button>
-        <button class="close" aria-label="Dismiss" title="Dismiss" @click="dismissToast(t.id)">
+        <button class="icon-btn close" aria-label="Dismiss" title="Dismiss" @click="dismissToast(t.id)">
           <Icon name="cross" :size="12" />
         </button>
       </div>
@@ -146,20 +146,6 @@ function resume(event: Event, id: number) {
 .action:hover,
 .action:focus-visible {
   background: var(--hover);
-}
-.close {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.close:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 .toast-leave-active { pointer-events: none; }
 .toast-enter-active,

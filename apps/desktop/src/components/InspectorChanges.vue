@@ -235,7 +235,7 @@ function moveFile(step: -1 | 1) {
   </div>
 
   <div v-if="ui.inspectorTab === 'changes' && !ui.diffPath" v-keep-scroll="JSON.stringify([snap.workspace.root, snap.sessionId, 'changes'])" class="body">
-    <!-- Turn results live in the conversation, under the turn they describe.
+    <!-- Each turn's results live in the conversation, under its answer.
          Order follows the daily flow: where you are (branch), what changed, then commit it. -->
     <section v-if="gitRepo" class="git-bar top" aria-label="Branch and remote actions">
       <div class="git-bar-row">
@@ -523,7 +523,7 @@ function moveFile(step: -1 | 1) {
   list-style: none;
 }
 .nested-group > summary::-webkit-details-marker { display: none; }
-.nested-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.nested-group > summary:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
 .nested-chevron { flex: none; transition: transform var(--dur-fast) var(--ease); }
 .nested-group[open] > summary .nested-chevron { transform: rotate(90deg); }
 .nested-count { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }

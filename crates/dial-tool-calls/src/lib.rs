@@ -38,7 +38,10 @@ mod tool_dialect;
 use serde_json::{Map, Value};
 
 pub use markup::{Healer, ReasoningFraming};
-pub use text_tool_calls::{Hider, extract, extract_trailing, mentions_call_markup, pythonic};
+pub use text_tool_calls::{
+    Hider, extract, extract_for, extract_trailing, extract_trailing_for, mentions_call_markup,
+    pythonic,
+};
 pub use tool_dialect::ToolDialect;
 
 /// One tool call read from model output.

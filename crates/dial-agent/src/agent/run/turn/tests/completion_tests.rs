@@ -1979,13 +1979,79 @@ fn a_pipe_masked_unattended_check_does_not_satisfy_the_gate() {
     }
 }
 
+#[test]
+fn a_shown_pass_after_a_failure_finishes_without_another_request() {
+    let check =
+        |command: &str| response("", Some(("bash", json!({"command":command,"check":true}))));
+    for (recheck, accepted) in [
+        (
+            "diff fixed.txt expected.txt && echo MATCH; rm fixed.txt",
+            true,
+        ),
+        // The same comparison without a word on failure could hide one, so it is sent back.
+        ("cmp -s fixed.txt expected.txt; rm fixed.txt", false),
+        // A mismatch that the exit status hides but the output shows.
+        ("diff wrong.txt expected.txt; rm fixed.txt", false),
+    ] {
+        let mut replies = vec![
+            response(
+                "",
+                Some((
+                    "bash",
+                    json!({"command":"echo b > wrong.txt; echo a > fixed.txt; echo a > expected.txt"}),
+                )),
+            ),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            check("diff wrong.txt expected.txt"),
+            check(recheck),
+            response("The files match.", None),
+        ];
+        if !accepted {
+            replies.push(response("The files match.", None));
+        }
+        let server = llm::fake::serve(replies);
+        with_agent("[compaction]\nenabled=false", |agent| {
+            agent.modes.launch.unattended = true;
+            connect(agent, &server.url);
+            let report = agent
+                .turn("Make fixed.txt equal expected.txt.", &mut NullUi)
+                .unwrap();
+            assert_eq!(
+                report.outcome == TurnOutcome::Completed,
+                accepted,
+                "{recheck}: {}",
+                report.text
+            );
+            let evidence = agent.completion_evidence(report.outcome);
+            assert_eq!(evidence["checks"]["current_shell_pass"], false);
+            assert_eq!(!agent.disclosed_gaps().is_empty(), accepted, "{recheck}");
+        });
+        let requests = completion_requests(&server);
+        assert_eq!(requests.len(), if accepted { 4 } else { 5 }, "{recheck}");
+        assert_eq!(
+            requests[3]["messages"]
+                .to_string()
+                .contains("no rerun is needed"),
+            accepted,
+            "{recheck}"
+        );
+    }
+}
+
 /// Run a scripted unattended turn over a log whose message text also contains `status=`. Returns
 /// the model requests and the final report.
 fn count_failed_requests(
     overlay: &str,
     unattended: bool,
     replies: Vec<llm::fake::Script>,
-) -> (Vec<Value>, String) {
+) -> (Vec<Value>, String, Vec<Value>) {
+    struct ReviewUi(Vec<Value>);
+    impl Ui for ReviewUi {
+        fn result_review(&mut self, record: &Value) {
+            self.0.push(record.clone());
+        }
+    }
+    let mut ui = ReviewUi(Vec::new());
     use crate::agent::run::tool_exposure::default_offer_tests::with_agent;
     let server = llm::fake::serve(replies);
     let mut text = String::new();
@@ -2003,14 +2069,14 @@ fn count_failed_requests(
             let report = agent
                 .turn(
                     "Count failed requests in ./app.log into failed.txt",
-                    &mut NullUi,
+                    &mut ui,
                 )
                 .unwrap();
             assert_eq!(report.outcome, TurnOutcome::Completed, "{}", report.text);
             text = report.text;
         },
     );
-    (completion_requests(&server), text)
+    (completion_requests(&server), text, ui.0)
 }
 
 /// A fresh request without tools judges the result once. Its finding goes back to the agent; one
@@ -2067,7 +2133,8 @@ fn a_computed_result_is_reviewed_without_the_models_reasoning() {
             replies.push(response("Corrected failed.txt.", None));
         }
         let expected = replies.len() - 1;
-        let (requests, text) = count_failed_requests("", true, replies);
+        let (requests, text, reviews) =
+            count_failed_requests("[verification]\nresult_review=true", true, replies);
         assert_eq!(requests.len(), expected, "{label}");
         let review = &requests[4];
         let seen = review["messages"].to_string();
@@ -2080,6 +2147,16 @@ fn a_computed_result_is_reviewed_without_the_models_reasoning() {
             "{label}: {seen}"
         );
         assert!(!seen.contains("PRIVATE-REASONING"), "{label}: {seen}");
+        // The review is outside the conversation, so its record must stand on its own.
+        assert_eq!(reviews.len(), 1, "{label}");
+        assert_eq!(reviews[0]["reply"], verdict, "{label}");
+        assert_eq!(reviews[0]["messages"], review["messages"], "{label}");
+        let status = match label {
+            "nothing found" => "no_error_found",
+            "unusable review" => "skipped",
+            _ => "error_reported",
+        };
+        assert_eq!(reviews[0]["status"], status, "{label}");
         let returned = requests.iter().any(|request| {
             request["messages"]
                 .to_string()
@@ -2091,6 +2168,43 @@ fn a_computed_result_is_reviewed_without_the_models_reasoning() {
             sent_back && !tested,
             "{label}: {text}"
         );
+    }
+}
+
+/// A counted check that reads the input another way replaces the review; one that failed to count
+/// or reused the producing pattern does not.
+#[test]
+fn an_independent_recount_replaces_the_result_review() {
+    let bash = |command: &str, check: bool| {
+        response("", Some(("bash", json!({"command":command,"check":check}))))
+    };
+    let recount =
+        "test \"$(grep -cE ' [a-z]+=[^2][0-9]{2}$' app.log || true)\" = \"$(cat failed.txt)\"";
+    let swallowed = format!("{recount} && echo MATCH; rm -f scratch");
+    let same = "test \"$(grep -c 'status=5..$' app.log || true)\" = \"$(cat failed.txt)\"";
+    let row = "fail=0; n=$(grep -cE ' [a-z]+=[^2][0-9]{2}$' app.log || true); grep -qx \"$n\" failed.txt || { echo MISMATCH; fail=1; }";
+    let flagged = format!("{row}; [ $fail = 0 ]");
+    let ignored = format!("{row}; echo done");
+    for (check, reviewed) in [
+        (recount, false),
+        (flagged.as_str(), false),
+        (ignored.as_str(), true),
+        (swallowed.as_str(), true),
+        (same, true),
+    ] {
+        let mut replies = vec![
+            bash("grep -c 'status=5..$' app.log > failed.txt || true", false),
+            llm::fake::json(200, &json!({"total_slots":1})),
+            bash(check, true),
+            response("Saved failed.txt.", None),
+        ];
+        if reviewed {
+            replies.push(response(r#"{"wrong": false}"#, None));
+        }
+        let (requests, _, reviews) =
+            count_failed_requests("[verification]\nresult_review=true", true, replies);
+        assert_eq!(reviews.len(), usize::from(reviewed), "{check}");
+        assert_eq!(requests.len(), 3 + usize::from(reviewed), "{check}");
     }
 }
 
@@ -2107,10 +2221,15 @@ fn attended_and_opted_out_runs_get_no_result_review() {
         )
     };
     for (overlay, unattended, reviewed) in [
-        ("", false, false),
+        ("[verification]\nresult_review=true", false, false),
+        ("", true, false),
         ("[verification]\nresult_review=false", true, false),
-        // Turning off the other completion review leaves this one on.
-        ("[verification.review]\nenabled=false", true, true),
+        // Turning off the other completion review leaves an explicitly enabled result review on.
+        (
+            "[verification]\nresult_review=true\n[verification.review]\nenabled=false",
+            true,
+            true,
+        ),
     ] {
         let mut replies = vec![
             bash("grep -c 'status=5' app.log > failed.txt"),
@@ -2121,7 +2240,8 @@ fn attended_and_opted_out_runs_get_no_result_review() {
         if reviewed {
             replies.push(response(r#"{"wrong": false}"#, None));
         }
-        let (requests, _) = count_failed_requests(overlay, unattended, replies);
+        let (requests, _, reviews) = count_failed_requests(overlay, unattended, replies);
+        assert_eq!(reviews.len(), usize::from(reviewed), "{overlay}");
         assert_eq!(
             requests.len(),
             3 + usize::from(reviewed),

@@ -423,3 +423,30 @@ fn write_accepts_documented_noop_action_aliases_and_rejects_unknown_action() {
         invalid.text
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_executable_only_write_changes_the_mode_and_then_is_settled() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, ws) = workspace();
+    let path = dir.path().join("run.sh");
+    let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    let body = "#!/bin/sh\necho hi\n";
+    assert!(!run(&ws, "write", json!({"path":"run.sh","content":body})).is_error);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(!run(&ws, "read", json!({"path":"run.sh"})).is_error);
+    let args = json!({"path":"run.sh","content":body,"executable":true,"idempotent":true});
+    let marked = run(&ws, "write", args.clone());
+    assert!(!marked.is_error, "{}", marked.text);
+    assert!(
+        marked.text.contains("marked run.sh executable"),
+        "{}",
+        marked.text
+    );
+    assert_eq!(marked.data.unwrap()["changed"], true);
+    assert_eq!(mode(), 0o751);
+    assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    let again = run(&ws, "write", args);
+    assert!(!again.is_error, "{}", again.text);
+    assert_eq!(again.data.unwrap()["changed"], false);
+}

@@ -23,6 +23,7 @@ import SidebarIdentities from "./identities/SidebarIdentities.vue";
 import CompanionChatControls from "../features/companion/CompanionChatControls.vue";
 import { chatName, type SidebarView } from '../sidebarView';
 import { motionReduced } from '../autoplay';
+import { EASE, SLOW_MS } from '../disclosure';
 import ChatPreview from './ChatPreview.vue';
 import SidebarProject from "./SidebarProject.vue";
 import SidebarResize from "./SidebarResize.vue";
@@ -45,7 +46,7 @@ watch(selectedChat, async (now, before) => {
   const by = from - row.getBoundingClientRect().top;
   if (!by || Math.abs(by) > 480) return;
   row.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }],
-    { duration: 280, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', pseudoElement: '::before' });
+    { duration: SLOW_MS, easing: EASE, pseudoElement: '::before' });
 });
 
 const live = computed(() => props.snap.connection.state === "live");
@@ -487,8 +488,6 @@ const width = computed(sidebarWidth);
   gap: var(--space-sm);
   color: var(--text-muted);
   font-weight: 600;
-  letter-spacing: .06em;
-  text-transform: uppercase;
 }
 .list .label:not(.folder-header)::after {
   content: '';

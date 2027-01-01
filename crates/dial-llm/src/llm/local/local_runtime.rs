@@ -120,7 +120,19 @@ impl LocalEngine {
             }
             (LocalFormat::Mlx, _) => Some(Self::MistralRs),
             (LocalFormat::Gguf, GgufEngines::AtomicOnly) if apple => Some(Self::Atomic),
-            (LocalFormat::Gguf, GgufEngines::Both) => Some(Self::LlamaCpp),
+            (LocalFormat::Gguf, GgufEngines::Both) => {
+                use super::local_format::{atomic_server, llama_server, server_override};
+                let user = crate::config::types::default_user_dir();
+                if apple
+                    && llama_server().is_none()
+                    && server_override("llama-cpp", &user).is_none()
+                    && atomic_server().is_some()
+                {
+                    Some(Self::Atomic)
+                } else {
+                    Some(Self::LlamaCpp)
+                }
+            }
             (LocalFormat::Exl3, _) if !cfg!(target_os = "macos") => Some(Self::Exl3),
             _ => None,
         }

@@ -406,6 +406,7 @@ fn efficiency_overrides_stay_in_the_isolated_config_and_are_bounded() {
         adapter: None,
         assistance: Default::default(),
         efficiency: EfficiencyOverrides {
+            compact_requests: Some(false),
             tool_preview_bytes: Some(2048),
             history_token_cap: Some(65_536),
             compaction_enabled: Some(false),
@@ -424,6 +425,9 @@ fn efficiency_overrides_stay_in_the_isolated_config_and_are_bounded() {
     let policy = MachineBenchmarkPolicy::default();
     let (selected, settings) =
         select_configuration(&layout, &base, &mut configuration, &policy).unwrap();
+    assert!(!selected.efficiency.compact_requests);
+    assert_eq!(settings["efficiency"]["compact_requests"], false);
+    assert!(base.efficiency.compact_requests);
     assert_eq!(selected.efficiency.tool_preview_bytes, 2048);
     assert_eq!(selected.efficiency.history_token_cap, 65_536);
     assert!(!selected.compaction.enabled);

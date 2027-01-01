@@ -3148,7 +3148,7 @@
         },
         {
           "type": "object",
-          "description": "Remove only the local saved credential for an API-key provider that auth_providers lists (a catalog provider in key_providers, or a configured custom endpoint in endpoint_keys), without signing out or revoking the key at its issuer.",
+          "description": "Remove only the local saved credential for an API-key provider that auth_providers lists (a catalog provider in key_providers, a web search service in search_keys, or a configured custom endpoint in endpoint_keys), without signing out or revoking the key at its issuer.",
           "properties": {
             "id": {"$ref": "#/$defs/id"},
             "method": {"const": "remove_api_key"},
@@ -4539,6 +4539,7 @@
                 "scope": { "enum": ["project", "user"] },
                 "dry_run": { "type": "boolean" },
                 "update": { "type": "boolean" },
+                "disabled": { "type": "boolean" },
                 "confirm": { "type": "boolean" }
               },
               "required": ["action"],
@@ -6021,6 +6022,7 @@
             "summary": {
               "type": "string"
             },
+            "arguments": {"type":"object", "description":"Declared shell arguments for an automatic focused check. Each attempt has its own call_id."},
             "operation": { "$ref": "#/$defs/operationView" }
           },
           "required": [
@@ -6513,6 +6515,34 @@
           "required": [
             "event"
           ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "const": "result_review"
+            },
+            "seq": {"type": "integer", "minimum": 1, "description": "Per-connection event sequence; increases by one per plain-RPC event in stdout order."},
+            "session_id": {"type": "string", "description": "Session the engine was serving when the event was produced."},
+            "request_id": {"description": "Id of the request whose processing produced the event; null for background work between requests.", "type": ["string", "integer", "null"]},
+            "review": {
+              "type": "object",
+              "description": "A finished end-of-turn result review, which runs outside the conversation. Advice, not verification.",
+              "properties": {
+                "status": {"enum": ["no_error_found", "error_reported", "skipped"]},
+                "detail": {"description": "The reported finding, or why the review was skipped."},
+                "messages": {"type": "array", "description": "The request it was given."},
+                "reasoning": {"type": "string"},
+                "reply": {"type": "string"},
+                "usage": {"type": "object"},
+                "seconds": {"type": "number"}
+              },
+              "required": ["status", "messages", "seconds"],
+              "additionalProperties": true
+            }
+          },
+          "required": ["event", "review"],
           "additionalProperties": true
         },
         {

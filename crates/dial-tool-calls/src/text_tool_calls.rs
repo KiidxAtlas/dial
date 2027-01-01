@@ -40,6 +40,12 @@ pub fn mentions_call_markup(text: &str) -> bool {
 /// kept (trimmed, joined by newlines). A fenced ```` ```json ```` call counts only when nothing but
 /// whitespace surrounds it.
 pub fn extract(text: &str) -> Option<(String, Vec<ToolCall>)> {
+    extract_for(text, &[])
+}
+
+/// [`extract`] for a request that offered `tools` (OpenAI function definitions). Qwen and GLM write
+/// argument values as untyped text; the offered parameter schemas decide what that text means.
+pub fn extract_for(text: &str, tools: &[Value]) -> Option<(String, Vec<ToolCall>)> {
     let trimmed = text.trim_start();
     if let Some((prose, calls)) = inkling::extract(trimmed) {
         return Some((prose.trim().to_string(), calls));
@@ -47,7 +53,9 @@ pub fn extract(text: &str) -> Option<(String, Vec<ToolCall>)> {
     if matches!(inkling::header(trimmed), inkling::Header::Call { .. }) {
         return None;
     }
-    let (segments, calls) = extract_markup(text);
+    let Markup {
+        segments, calls, ..
+    } = scan_markup(text, tools);
     let (segments, calls) = if calls.is_empty() {
         let (segments, calls) = extract_fenced(text);
         // An example embedded in prose is data, not an executable request.
@@ -69,15 +77,27 @@ pub fn extract(text: &str) -> Option<(String, Vec<ToolCall>)> {
     Some((kept.join("\n"), calls))
 }
 
-/// Calls that close `text` (for example a model's reasoning, when it ends in a call and writes no
-/// answer). Only well-formed call markup counts, and only when nothing but whitespace follows the
-/// last call: text that merely discusses a call, fenced JSON examples, or any malformed call yields
-/// `None`.
+/// The calls that close `text` (for example a model's reasoning, when it ends in a call and writes
+/// no answer). Only the last run of calls separated by nothing but whitespace counts: prose after
+/// an earlier call may have withdrawn it. Text that merely discusses a call, fenced JSON examples,
+/// or any malformed call yields `None`.
 pub fn extract_trailing(text: &str) -> Option<Vec<ToolCall>> {
-    let (segments, calls) = extract_markup(text);
-    let closes = segments.last().is_some_and(|tail| tail.trim().is_empty());
-    (!calls.is_empty() && closes && !calls.iter().any(|call| call.malformed_arguments))
-        .then_some(calls)
+    extract_trailing_for(text, &[])
+}
+
+/// [`extract_trailing`] with the offered `tools`, as in [`extract_for`].
+pub fn extract_trailing_for(text: &str, tools: &[Value]) -> Option<Vec<ToolCall>> {
+    let mut markup = scan_markup(text, tools);
+    let (tail, leading) = markup.segments.split_last()?;
+    if !tail.trim().is_empty() || markup.calls.iter().any(|call| call.malformed_arguments) {
+        return None;
+    }
+    let first = leading
+        .iter()
+        .rposition(|segment| !segment.trim().is_empty())
+        .map_or(0, |index| markup.calls_before[index]);
+    let calls = markup.calls.split_off(first);
+    (!calls.is_empty()).then_some(calls)
 }
 
 /// DeepSeek V3/R1: `<｜tool▁call▁begin｜>function<｜tool▁sep｜>NAME` then the arguments in a
@@ -122,18 +142,29 @@ const HEADER_MAX: usize = 256;
 /// Every marker [`next_opener`] looks for.
 const OPENER_COUNT: usize = HIDE_OPENERS.len() + HARMONY_OPENERS.len();
 
+/// The text around the calls in a reply, and the calls themselves.
+struct Markup<'a> {
+    /// Text before each call form, then the text after the last one.
+    segments: Vec<&'a str>,
+    calls: Vec<ToolCall>,
+    /// For each segment, how many calls precede it.
+    calls_before: Vec<usize>,
+}
+
 /// Scans for every supported call form in order. A marker that does not open a
 /// readable call stays in the text, and scanning resumes just after it.
-fn extract_markup(text: &str) -> (Vec<&str>, Vec<ToolCall>) {
+fn scan_markup<'a>(text: &'a str, tools: &[Value]) -> Markup<'a> {
     let mut segments = Vec::new();
     let mut calls = Vec::new();
+    let mut calls_before = Vec::new();
     let mut kept_from = 0;
     let mut cursor = 0;
     let mut next = [None; OPENER_COUNT];
     while let Some(at) = next_opener(text, cursor, &mut next) {
-        match parse_at(&text[at..], calls.len()) {
+        match parse_at(&text[at..], calls.len(), tools) {
             Some((parsed, consumed)) => {
                 segments.push(&text[kept_from..at]);
+                calls_before.push(calls.len());
                 kept_from = at + consumed;
                 cursor = kept_from;
                 calls.extend(parsed);
@@ -142,7 +173,12 @@ fn extract_markup(text: &str) -> (Vec<&str>, Vec<ToolCall>) {
         }
     }
     segments.push(&text[kept_from..]);
-    (segments, calls)
+    calls_before.push(calls.len());
+    Markup {
+        segments,
+        calls,
+        calls_before,
+    }
 }
 
 /// The first opener at or after `from`, which only ever moves forward. `next` keeps each marker's
@@ -167,13 +203,13 @@ fn next_opener(text: &str, from: usize, next: &mut [Option<usize>; OPENER_COUNT]
 
 /// Parses the call form that starts at `s`, which begins with an opener. Returns
 /// the calls and the bytes of `s` they occupy, or `None` when it is not a call.
-fn parse_at(s: &str, index: usize) -> Option<(Vec<ToolCall>, usize)> {
+fn parse_at(s: &str, index: usize, tools: &[Value]) -> Option<(Vec<ToolCall>, usize)> {
     if let Some(after) = s.strip_prefix(OPEN) {
-        let (call, consumed) = parse_block(after, index);
+        let (call, consumed) = parse_block(after, index, tools);
         return Some((vec![call], OPEN.len() + consumed));
     }
     if s.starts_with("<function=") {
-        let (call, consumed) = parse_qwen(s, index);
+        let (call, consumed) = parse_qwen(s, index, tools);
         return Some((vec![call], consumed));
     }
     if let Some(after) = s.strip_prefix("[TOOL_CALLS]") {
@@ -210,16 +246,16 @@ fn malformed(index: usize, name: String) -> ToolCall {
 
 /// Parse the text following an opening tag. Returns the call and how many bytes
 /// of `after` the block occupied (through the closing tag when present).
-fn parse_block(after: &str, index: usize) -> (ToolCall, usize) {
+fn parse_block(after: &str, index: usize, tools: &[Value]) -> (ToolCall, usize) {
     let lead = after.len() - after.trim_start().len();
     if after[lead..].starts_with("<function=") {
-        let (call, consumed) = parse_qwen(&after[lead..], index);
+        let (call, consumed) = parse_qwen(&after[lead..], index, tools);
         return (
             call,
             lead + consumed + skip_close(&after[lead + consumed..]),
         );
     }
-    if let Some((call, consumed)) = parse_glm(&after[lead..], index) {
+    if let Some((call, consumed)) = parse_glm(&after[lead..], index, tools) {
         return (call, lead + consumed);
     }
     // A JSON parser, not brace counting or a search for the closing tag: both
@@ -359,7 +395,7 @@ const ARG_VALUE_END: &str = "</arg_value>";
 /// ended by `</tool_call>` (or by the end of the text once every pair is closed). `body` follows
 /// the opening tag and its whitespace. `None` when the block does not have this shape, so JSON
 /// blocks are left to their own parser; otherwise the call and the bytes of `body` it occupies.
-fn parse_glm(body: &str, index: usize) -> Option<(ToolCall, usize)> {
+fn parse_glm(body: &str, index: usize, tools: &[Value]) -> Option<(ToolCall, usize)> {
     let name_len = body
         .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
         .unwrap_or(body.len());
@@ -397,14 +433,15 @@ fn parse_glm(body: &str, index: usize) -> Option<(ToolCall, usize)> {
             let (call, consumed) = malformed_until(body, &[CLOSE], index, Some(name.to_string()));
             return Some((call, consumed));
         };
-        arguments.insert(key.to_string(), qwen_value(value));
+        let schema = parameter_schema(tools, name, key);
+        arguments.insert(key.to_string(), untyped_value(value, schema));
         rest = next;
     }
 }
 
 /// Qwen3-Coder XML: `<function=NAME>` with `<parameter=KEY>VALUE</parameter>`
 /// children. `s` starts at `<function=`; the result runs through `</function>`.
-fn parse_qwen(s: &str, index: usize) -> (ToolCall, usize) {
+fn parse_qwen(s: &str, index: usize, tools: &[Value]) -> (ToolCall, usize) {
     const FUNCTION_END: &str = "</function>";
     const PARAMETER_END: &str = "</parameter>";
     let head = &s["<function=".len()..];
@@ -441,16 +478,65 @@ fn parse_qwen(s: &str, index: usize) -> (ToolCall, usize) {
         if key.is_empty() {
             return malformed_until(s, &[CLOSE], index, Some(name));
         }
-        arguments.insert(key.to_string(), qwen_value(value));
+        let schema = parameter_schema(tools, &name, key);
+        arguments.insert(key.to_string(), untyped_value(value, schema));
         rest = next;
     }
 }
 
-/// Qwen and GLM parameter values are raw text with one leading and one trailing newline
-/// removed. Only a value that is clearly a JSON object or array is parsed; numbers,
-/// booleans and everything else stay strings, because the tool schemas are not
-/// available to this module to coerce them by type.
-fn qwen_value(raw: &str) -> Value {
+/// The declared schema of one parameter of an offered tool.
+fn parameter_schema<'a>(tools: &'a [Value], name: &str, key: &str) -> Option<&'a Value> {
+    tools
+        .iter()
+        .map(|tool| tool.get("function").unwrap_or(tool))
+        .find(|function| function["name"] == name)?
+        .get("parameters")?
+        .get("properties")?
+        .get(key)
+}
+
+/// Collects the JSON types `schema` accepts. False when it does not say (`$ref`, no type), so the
+/// caller must not coerce by it.
+fn accepted_types<'a>(schema: &'a Value, types: &mut Vec<&'a str>) -> bool {
+    match &schema["type"] {
+        Value::String(name) => types.push(name),
+        Value::Array(names) => types.extend(names.iter().filter_map(Value::as_str)),
+        _ => {
+            if let Some(options) = ["anyOf", "oneOf"]
+                .iter()
+                .find_map(|key| schema[*key].as_array())
+            {
+                return !options.is_empty()
+                    && options.iter().all(|option| accepted_types(option, types));
+            }
+            let Some(values) = schema["enum"].as_array() else {
+                return false;
+            };
+            // A closure, because passing the function itself would require `'a` to be `'static`.
+            types.extend(values.iter().map(|value| -> &'a str { json_type(value) }));
+        }
+    }
+    !types.is_empty()
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(number) if number.is_f64() => "number",
+        Value::Number(_) => "integer",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Qwen and GLM parameter values are raw text with one leading and one trailing newline removed.
+/// The parameter's schema decides the type: text for a string parameter is never parsed, even when
+/// it looks like JSON, and other types are read as JSON of an accepted type. Text that does not fit
+/// stays a string for argument validation to report. Without a usable schema, or when both a string
+/// and a container are accepted, only a clear JSON object or array is parsed.
+fn untyped_value(raw: &str, schema: Option<&Value>) -> Value {
     let text = raw
         .strip_prefix("\r\n")
         .or_else(|| raw.strip_prefix('\n'))
@@ -460,9 +546,33 @@ fn qwen_value(raw: &str) -> Value {
         .or_else(|| text.strip_suffix('\n'))
         .unwrap_or(text);
     let trimmed = text.trim();
+    let mut types = Vec::new();
+    let typed = schema.is_some_and(|schema| accepted_types(schema, &mut types));
+    let fits = |value: &Value| {
+        let kind = json_type(value);
+        types.contains(&kind) || kind == "integer" && types.contains(&"number")
+    };
+    if typed && !types.contains(&"string") {
+        // Templates render Python values, so booleans and null also arrive capitalized.
+        let literal = match trimmed {
+            "True" => "true",
+            "False" => "false",
+            "None" => "null",
+            other => other,
+        };
+        if let Ok(value) = serde_json::from_str::<Value>(literal)
+            && fits(&value)
+        {
+            return value;
+        }
+        return Value::String(text.to_string());
+    }
     let clearly_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
         || (trimmed.starts_with('[') && trimmed.ends_with(']'));
-    if clearly_json && let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+    if clearly_json
+        && let Ok(value) = serde_json::from_str::<Value>(trimmed)
+        && (!typed || fits(&value))
+    {
         return value;
     }
     Value::String(text.to_string())

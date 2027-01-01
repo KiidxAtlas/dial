@@ -16,3 +16,10 @@ test('fenced blocks keep their backticks, and mentions after them still work', (
   assert.deepEqual(paths('````\n```\n`src/a.ts`\n```\n````'), []);
   assert.deepEqual(promptParts(''), [{ text: '' }]);
 });
+
+test('web addresses in a sent prompt are links, without the punctuation after them', () => {
+  assert.deepEqual(promptParts('See https://x.dev/a?b=1, then (https://y.dev/c).'), [
+    { text: 'See ' }, { text: 'https://x.dev/a?b=1', url: 'https://x.dev/a?b=1' }, { text: ', then (' },
+    { text: 'https://y.dev/c', url: 'https://y.dev/c' }, { text: ').' }]);
+  assert.deepEqual(promptParts('```\nhttps://x.dev\n```'), [{ text: '```\nhttps://x.dev\n```' }]);
+});

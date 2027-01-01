@@ -5,9 +5,10 @@ import { vStreamReveal } from '../streamReveal';
 import MarkdownPart from './MarkdownPart.vue';
 import Icon from './Icon.vue';
 import { moveBlocks, still } from '../disclosure';
+import type { AnswerSources } from '../answerSources';
 
 /** `nested`: Markdown inside an interactive card, which does not mount cards of its own. */
-const props = defineProps<{ text: string; workspaceRoot: string; cardScope?: string; streaming?: boolean; nested?: boolean }>();
+const props = defineProps<{ text: string; workspaceRoot: string; cardScope?: string; streaming?: boolean; nested?: boolean; sources?: AnswerSources }>();
 const render = createMarkdownStream();
 
 // Gather token fragments into short phrases, but never wait for a slow provider.
@@ -53,40 +54,8 @@ const liveTail = computed(() => props.streaming ? parts.value.length - 1 : -1);
 // Top-level blocks are already isolated by the Markdown renderer. Collapse only on
 // request: never hide warnings automatically, split a list or remount a live card.
 const folded = ref(new Set<number>());
-const depths = ['Essential', 'Conversational', 'In depth'] as const;
-type Depth = typeof depths[number];
-const depth = ref<Depth>('In depth');
-const revealed = ref(new Set<number>());
-function chooseDepth(value: Depth) {
-  stopMoving();
-  depth.value = value;
-  revealed.value.clear();
-  folded.value.clear();
-}
-
-// Extractive views only: preserve complete blocks, section leads, warnings and
-// the closing paragraph. Never replace the underlying Markdown or unmount cards.
-const reading = computed(() => {
-  if (props.nested || props.streaming || shown.value.length < 600) return null;
-  const proseIndices: number[] = [];
-  const leads = new Set<number>();
-  let nextLead = true;
-  parts.value.forEach((html, index) => {
-    if (/^<h[1-6][ >]/.test(html)) nextLead = true;
-    if (!html.startsWith('<p>') || interactive(html)) return;
-    if (nextLead || /<strong>|\b(?:warning|caution|important|risk|unsafe|do not|never|uncertain|failed)\b/i.test(html)) leads.add(index);
-    nextLead = false;
-    proseIndices.push(index);
-  });
-  const last = proseIndices.at(-1);
-  if (last === undefined) return null;
-  leads.add(last);
-  const details = proseIndices.filter(i => !leads.has(i));
-  if (details.length < 2) return null;
-  // Keep the first supporting paragraph in each run in the middle view.
-  const extra = details.filter((i, n) => n > 0 && details[n - 1] === i - 1);
-  return { details, extra: extra.length ? extra : details.slice(Math.ceil(details.length / 2)) };
-});
+/** A short opening sentence is the answer; a long paragraph is just text. */
+const lead = computed(() => !props.nested && !!parts.value[0]?.startsWith('<p>') && parts.value[0].replace(/<[^>]*>/g, '').length <= 180);
 /** Folded blocks still on screen while they close. */
 const leaving = ref(new Set<number>());
 const prose = ref<HTMLElement | null>(null);
@@ -97,7 +66,7 @@ function stopMoving() {
   leaving.value = new Set();
 }
 onBeforeUnmount(stopMoving);
-watch([() => props.text, () => props.workspaceRoot, () => props.cardScope], () => chooseDepth('In depth'));
+watch([() => props.text, () => props.workspaceRoot, () => props.cardScope], () => { stopMoving(); folded.value.clear(); });
 const sections = computed(() => {
   if (props.nested || props.streaming || shown.value.length < 900) return null;
   const headings = new Map<number, string>();
@@ -117,34 +86,7 @@ const sections = computed(() => {
   });
   return { headings, hidden };
 });
-const excerpts = computed(() => {
-  const hidden = new Set<number>();
-  const runs = new Map<number, number[]>();
-  if (depth.value !== 'In depth' && reading.value) {
-    let start = -1;
-    for (const i of depth.value === 'Essential' ? reading.value.details : reading.value.extra) {
-      if (sections.value?.hidden.has(i) || revealed.value.has(i)) continue;
-      if (!hidden.has(i - 1)) {
-        start = i;
-        runs.set(start, []);
-      }
-      runs.get(start)!.push(i);
-      hidden.add(i);
-    }
-  }
-  return { hidden, runs };
-});
-const gone = (index: number) => (excerpts.value.hidden.has(index) || !!sections.value?.hidden.has(index)) && !leaving.value.has(index);
-function expandRun(index: number) {
-  for (const i of excerpts.value.runs.get(index) ?? []) revealed.value.add(i);
-  nextTick(() => {
-    const first = prose.value?.querySelector<HTMLElement>(`[data-part="${index}"] > p`);
-    if (first) {
-      first.tabIndex = -1;
-      first.focus({ preventScroll: true });
-    }
-  });
-}
+const gone = (index: number) => !!sections.value?.hidden.has(index) && !leaving.value.has(index);
 async function toggleSection(index: number) {
   stopMoving();
   const before = new Set(sections.value?.hidden);
@@ -162,25 +104,18 @@ async function toggleSection(index: number) {
 }
 // Ordinary fragments need neither mounted content nor horizontal scroll tracking.
 const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-app|reply-diagram)"|<(?:img|span) [^>]*data-workspace-(?:image|media)=)/.test(html);
+const links = (html: string) => html.includes('<a href=') ? props.sources : undefined;
 </script>
 
 <template>
-  <div ref="prose" class="prose" :class="{ answer: !nested, live: streaming }">
-    <div v-if="reading" class="depth" role="group" aria-label="Reading depth">
-      <button v-for="(label, i) in depths" :key="label" class="depth-option" :aria-pressed="depth === label"
-        :title="['Opening and closing paragraphs with section leads', 'Include supporting paragraphs', 'Show the full answer'][i]"
-        @click="chooseDepth(label)">{{ label }}</button>
-    </div>
-    <template v-for="(html, index) in parts" :key="index" v-memo="[html, index === liveTail, workspaceRoot, cardScope, nested, sections?.headings.has(index), gone(index), folded.has(index), excerpts.runs.get(index)?.length]">
-      <button v-if="excerpts.runs.has(index)" class="read-more" @click="expandRun(index)">
-        <Icon name="chevronRight" :size="14" /> Show {{ excerpts.runs.get(index)!.length }} {{ excerpts.runs.get(index)!.length === 1 ? 'paragraph' : 'paragraphs' }}
-      </button>
+  <div ref="prose" class="prose" :class="{ answer: !nested, live: streaming, lead }">
+    <template v-for="(html, index) in parts" :key="index" v-memo="[html, index === liveTail, workspaceRoot, cardScope, nested, links(html), sections?.headings.has(index), gone(index), folded.has(index)]">
       <button v-if="sections?.headings.has(index)" v-show="!gone(index)" class="section-toggle"
         :aria-expanded="!folded.has(index)" :title="folded.has(index) ? 'Expand section' : 'Collapse section'"
         :aria-label="`${folded.has(index) ? 'Expand' : 'Collapse'} ${sections.headings.get(index)}`" @click="toggleSection(index)">
         <Icon :name="folded.has(index) ? 'chevronRight' : 'chevronDown'" :size="14" />
       </button>
-      <MarkdownPart v-if="interactive(html)" v-show="!gone(index)" :data-part="index" :html="html" :workspace-root="workspaceRoot" :nested="nested"
+      <MarkdownPart v-if="interactive(html) || links(html)" v-show="!gone(index)" :data-part="index" :html="html" :workspace-root="workspaceRoot" :nested="nested" :sources="links(html)"
         :card-scope="cardScope && html.includes('reply-app') ? `${cardScope}:${index}` : undefined" />
       <div v-else v-show="!gone(index)" :data-part="index" class="markdown-part" v-stream-reveal="{ html, streaming: index === liveTail }" v-html="html" />
     </template>
@@ -190,11 +125,12 @@ const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-ap
 <style scoped>
 .answer > .markdown-part :deep(> :is(p, ul, ol, blockquote)) { max-inline-size: 68ch; }
 .answer > .markdown-part :deep(> p) { text-wrap: pretty; }
-.answer > .markdown-part[data-part="0"] :deep(> p:only-child) {
+.answer.lead > .markdown-part[data-part="0"] :deep(> p:only-child) {
   color: var(--text-strong);
   font-size: var(--reading-lead-size);
-  line-height: 1.55;
-  letter-spacing: -.008em;
+  line-height: 1.45;
+  letter-spacing: -.012em;
+  text-wrap: balance;
   font-weight: 500;
 }
 .answer.live :deep(:is(.reply-app, .reply-diagram)[aria-busy]) {
@@ -202,24 +138,6 @@ const interactive = (html: string) => /(?:<table\b|class="(?:code-block|reply-ap
   display: grid;
   align-content: center;
 }
-.depth {
-  display: flex;
-  gap: var(--space-xs);
-  flex-wrap: wrap;
-  margin-bottom: var(--space-md);
-  border-bottom: 1px solid var(--border);
-  max-inline-size: 68ch;
-}
-.depth-option, .read-more {
-  color: var(--text-muted);
-  font: 500 var(--text-sm)/1.5 var(--font-ui);
-  padding: var(--space-xs-sm) var(--space-sm);
-}
-.depth-option { border-bottom: 2px solid transparent; }
-.depth-option[aria-pressed="true"] { color: var(--text-strong); border-color: var(--accent); }
-.depth-option:hover, .read-more:hover { color: var(--text-strong); background: var(--hover); }
-.read-more { display: flex; align-items: center; gap: var(--space-xs); margin: -.5em 0 1em; }
-.read-more svg { color: var(--accent); }
 .section-toggle {
   float: right;
   width: 26px;

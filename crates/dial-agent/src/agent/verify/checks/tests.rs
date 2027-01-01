@@ -2,6 +2,46 @@ use super::*;
 use crate::agent::outcome::completion::{Decision, ReplyChannel};
 
 #[test]
+fn requested_module_status_assertion_is_not_just_input_inspection() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("consumer")).unwrap();
+    std::fs::write(root.path().join("consumer/__main__.py"), "").unwrap();
+    let config = Config::default();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.modes.launch.unattended = true;
+    agent
+        .step_checks
+        .requested_inputs
+        .insert("data".into(), None);
+    agent
+        .step_checks
+        .requested_inputs
+        .insert("consumer".into(), None);
+    for (probe, input_only) in [
+        ("python3 -m consumer data/bad >/dev/null", false),
+        ("python3 -m other data/bad", true),
+        ("echo python3 -m consumer data/bad", true),
+        ("python3 -m consumer --help data/bad", true),
+    ] {
+        let command = format!(
+            r#"set -euo pipefail; cd {}; export FLAG=1
+PYTHONPATH=. python3 $TMPDIR/t.py
+python3 -m consumer data/good >/dev/null
+rc=0; {probe} || rc=$?; test "$rc" = 1; echo ok"#,
+            agent.workspace.root().display()
+        );
+        assert!(!exit_status_masked(&command), "{command}");
+        let call = ToolCall {
+            id: "probe".into(),
+            name: "bash".into(),
+            arguments: json!({"check":true,"command":command}),
+            malformed_arguments: false,
+        };
+        assert_eq!(agent.input_only_check(&call), input_only, "{probe}");
+    }
+}
+
+#[test]
 fn active_follow_up_stays_in_completion_evidence_without_becoming_a_requirement() {
     let root = tempfile::tempdir().unwrap();
     let config = Config::default();
@@ -53,6 +93,80 @@ fn completed_process(exit_code: i32) -> crate::runtime::execution::ProcessOutcom
         cancelled: false,
         output_complete: true,
     }
+}
+
+#[test]
+fn server_setup_does_not_hide_an_independent_foreground_check() {
+    for command in [
+        "set -e\ncd /app\npython - <<'E'\nopen('server.py','w').write(code)\nE\nsetsid nohup python server.py > server.log 2>&1 < /dev/null &\npython - <<'E'\nassert client.get('key') == 7\nE\npip list 2>/dev/null | grep grpc; cat server.log; ls",
+        "python3 server.py & pytest -q",
+    ] {
+        assert_eq!(masked_check_reason(command), None, "{command}");
+    }
+    for command in [
+        "python server.py &",
+        "python server.py & sleep 1; cat server.log",
+        "python server.py & pytest -q || true",
+        "python server.py & pytest -q | tail",
+        "python server.py & pytest -q; echo done",
+        "python server.py & if false; then pytest; fi",
+        "pytest -q & pytest -q tests/client",
+        "python test_server.py & pytest -q",
+        "python server.py & pytest -q & wait",
+        "pip list | true",
+        "set -e; python server.py & pytest; pip list | grep -q grpc",
+        "set -e; python server.py & pytest; pip install grpc | grep grpc",
+    ] {
+        assert!(exit_status_masked(command), "{command}");
+    }
+}
+
+#[test]
+fn server_setup_credit_requires_an_observed_foreground_status() {
+    use verify::verification::{CheckStatus, FocusedCheck, classify};
+    let script = "cd /app; setsid nohup python server.py > server.log 2>&1 < /dev/null &\nsleep 2; cd /app; rm -rf cache\ntimeout 20 python -B - <<'E'\nassert client.get('key') == 7\nE\n";
+    let diagnostic = "pip list 2>/dev/null | grep -i package";
+    let pass = ToolOutput::ok("OK".into()).with_process(completed_process(0));
+    let fail = ToolOutput::err("AssertionError: mismatch").with_process(completed_process(1));
+    let guarded = format!("set -e\n{script}{diagnostic}");
+    let masked = format!("{script}{diagnostic}");
+    let cases = [
+        (script.to_owned(), &pass, CheckStatus::Passed),
+        (guarded.clone(), &pass, CheckStatus::Passed),
+        (
+            format!("{script}rc=$?; kill $!; exit $rc"),
+            &pass,
+            CheckStatus::Passed,
+        ),
+        (guarded, &fail, CheckStatus::CodeFailed),
+        (masked.clone(), &pass, CheckStatus::Unverified),
+        (
+            script.replace("sleep 2", "exit 0"),
+            &pass,
+            CheckStatus::Unverified,
+        ),
+        (
+            script.replace("sleep 2", "sleep $(pytest)"),
+            &pass,
+            CheckStatus::Unverified,
+        ),
+        (
+            script.replace("timeout 20", "timeout --help"),
+            &pass,
+            CheckStatus::Unverified,
+        ),
+    ];
+    let expected = cases.each_ref().map(|(_, _, status)| *status);
+    let observed = cases.map(|(command, output, _)| {
+        let check = FocusedCheck {
+            name: "client".into(),
+            command,
+            timeout_secs: 30,
+        };
+        classify(&check, output, false)
+    });
+    assert_eq!(observed, expected);
+    assert_eq!(masking::masking(&masked), Some(masking::Mask::Unchecked));
 }
 
 #[test]
@@ -1867,6 +1981,52 @@ fn background_check_overlaps_reads_and_settles_stale_inputs_without_credit() {
 }
 
 #[test]
+fn repeated_checks_have_distinct_journal_pairs_outside_model_history() {
+    use crate::storage::session::{Session, SessionMeta};
+    #[derive(Default)]
+    struct Calls(Vec<String>);
+    impl Ui for Calls {
+        fn tool_call_with_args(&mut self, id: &str, _: &str, _: &str, _: &Value) {
+            self.0.push(id.into());
+        }
+        fn tool_result_with_id(&mut self, id: &str, _: &str, _: &ToolOutput) {
+            assert_eq!(self.0.last().unwrap(), id);
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let layout =
+        crate::config::paths::Layout::with_user_dir(root.path(), home.path().join("state"))
+            .unwrap();
+    let (config, check) = input_contract_config("echo checked");
+    std::fs::write(root.path().join("input"), "stable").unwrap();
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.session = Session::create(
+        &layout,
+        SessionMeta {
+            model: "test".into(),
+        },
+    )
+    .unwrap();
+    let mut ui = Calls::default();
+    let outputs = [(); 2].map(|_| agent.run_focused_check(&check, &mut ui));
+    let saved = Session::read(agent.session.path().unwrap()).unwrap();
+    assert!(saved.messages().is_empty());
+    let records = saved.custom_records("focused_check_v1");
+    assert_eq!(records.len(), 2);
+    assert_ne!(ui.0[0], ui.0[1]);
+    for (i, (_, record)) in records.iter().enumerate() {
+        assert_eq!(record["call_id"], ui.0[i]);
+        assert_eq!(
+            record["arguments"],
+            json!({"command":check.command,"timeout":check.timeout_secs,"check":true})
+        );
+        assert_eq!(record["content"], outputs[i].text);
+        assert_eq!(record["dial_evidence"]["result_kind"], "success");
+    }
+}
+
+#[test]
 fn foreground_inspections_overlap_but_an_opaque_check_is_a_barrier() {
     use crate::agent::safety::approval::{Effect, PermissionRule};
     use verify::verification::CheckStatus;
@@ -1917,7 +2077,10 @@ fn foreground_inspections_overlap_but_an_opaque_check_is_a_barrier() {
     let _ = agent.run_checks(&checks, &mut rows);
     assert_eq!((rows.open, rows.peak), (0, 3));
     assert_eq!(
-        rows.order,
+        rows.order
+            .iter()
+            .map(|id| id.rsplit_once(':').unwrap().0)
+            .collect::<Vec<_>>(),
         checks
             .iter()
             .map(|c| format!("focused-check:{}", c.name))
@@ -2752,6 +2915,64 @@ fn manual_check_pair(first: &str, second: &str) -> Config {
     config.verification.commands =
         vec![command(first, "echo first"), command(second, "echo second")];
     config
+}
+
+#[test]
+fn pending_check_does_not_force_an_unchanged_build_to_run_again() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("input"), "before").unwrap();
+    let (mut config, _) = input_contract_config("cat input");
+    config.experimental.background_checks = true;
+    config.verification.automatic_checks = true;
+    config
+        .verification
+        .commands
+        .push(crate::config::types::VerificationCommand {
+            name: "build".into(),
+            command: "echo build".into(),
+            file_extensions: vec![],
+            timeout_secs: 15,
+        });
+    let mut agent = hermetic_agent(&config, root.path());
+    agent.hermetic = false;
+    agent.set_approval(crate::config::types::Approval::Auto);
+    agent.step_checks.mutations += 1;
+    observe_at(
+        &mut agent,
+        "echo build",
+        verify::verification::CheckStatus::Passed,
+    );
+    agent.start_background_check(&mut NullUi);
+    assert!(agent.pending_check.is_some());
+    let mut checks = agent.current_focused_checks();
+    assert_eq!(checks.len(), 2);
+    agent.omit_current_passes(&mut checks, &mut NullUi);
+    assert!(checks.is_empty(), "{checks:?}");
+    assert!(agent.pending_check.is_none());
+}
+
+#[test]
+fn completion_runs_missing_checks_without_rebuilding_current_passes() {
+    use crate::agent::verify::verification::CheckStatus;
+    for stale in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let config = manual_check_pair("build", "test");
+        let mut agent = hermetic_agent(&config, root.path());
+        agent.hermetic = false;
+        agent.set_approval(crate::config::types::Approval::Auto);
+        agent.step_checks.mutations += 1;
+        observe_at(&mut agent, "echo first", CheckStatus::Passed);
+        if stale {
+            agent.step_checks.mutations += 1;
+        }
+        let before = agent.step_checks.observations;
+        let gate = agent.gate_unverified_edits(true, &mut NullUi);
+        assert!(gate.unverified.is_none(), "{:?}", gate.unverified);
+        assert_eq!(
+            agent.step_checks.observations - before,
+            if stale { 2 } else { 1 }
+        );
+    }
 }
 
 #[test]

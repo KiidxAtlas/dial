@@ -227,3 +227,352 @@ test("activation refuses invalid expectations and read-only input before dispatc
 		assert.equal((await receive()).ok,false);
 	}
 });
+
+test("ref() proxies all El methods, scroll accepts 3-arg point+delta+options, and press rejects AX refs clearly", { timeout: 5000 }, async t => {
+	const { receive, send, reply } = await startWorker(t);
+	send({
+		type: "run",
+		id: "ref-proxy",
+		timeoutMs: 5000,
+		session: { readOnly: false },
+		code: `
+			const w = await desktop.window('7');
+			const actions = await w.ref('e1').actions();
+			const attrs = await w.ref('e1').attributes();
+			const parent = await desktop.ref('e1').parent();
+			await w.scroll({ x: 10, y: 20 }, { dy: -5 }, { takeover: true });
+			return { actions, attrs, parentRef: parent.ref };
+		`,
+	});
+	const node = { ref: "e1", role: "link", actions: ["AXShowMenu"] };
+	const parentNode = { ref: "e0", role: "group" };
+	const frame = { target: "7", data: "iVBORw0KGgo=", mimeType: "image/png", width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, coordinateWidth: 1, coordinateHeight: 1 };
+	for (const [method, value, check] of [
+		["getWindow", { id: "7", pid: 123 }],
+		["axNode", node],
+		["axNode", node],
+		["axNode", node],
+		["axAttributes", [["AXURL", "https://example.org"]]],
+		["axNode", node],
+		["axParent", parentNode],
+		["scroll", undefined, args => assert.deepEqual(args, { target: "7", x: 10, y: 20, dx: 0, dy: -5, opts: { takeover: true } })],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		if (check) check(req.args);
+		reply(req, value);
+	}
+	const result = await receive();
+	assert.equal(result.ok, true, result.error?.message);
+	assert.deepEqual(result.payload.returnValue, {
+		actions: ["AXShowMenu"],
+		attrs: { AXURL: "https://example.org" },
+		parentRef: "e0",
+	});
+
+	// Returning an unawaited ref() inside an array must not crash the worker.
+	send({
+		type: "run",
+		id: "unawaited-ref",
+		timeoutMs: 5000,
+		session: { readOnly: true },
+		code: `const w = await desktop.window('7'); return ["ok", w.ref('e1')];`,
+	});
+	const getWin = await receive();
+	assert.equal(getWin.method, "getWindow");
+	reply(getWin, { id: "7", pid: 123 });
+	const pendingAx = await receive();
+	assert.equal(pendingAx.method, "axNode");
+	const retire = await receive();
+	assert.equal(retire.method, "retire");
+	reply(retire);
+	const caps = await receive();
+	assert.equal(caps.method, "capabilities");
+	reply(caps, {});
+	const res2 = await receive();
+	assert.equal(res2.ok, true);
+	// Rejecting the stale axNode after run completion must not crash the worker.
+	send({ type: "native-result", id: pendingAx.id, ok: false, error: { message: "aborted" } });
+
+	// Window press() with an AX ref id gives a clear error instead of 'unsupported key'.
+	send({
+		type: "run",
+		id: "press-ref",
+		timeoutMs: 5000,
+		session: { readOnly: false },
+		code: `const w = await desktop.window('7'); await w.press('e608');`,
+	});
+	const getWin2 = await receive();
+	assert.equal(getWin2.method, "getWindow");
+	reply(getWin2, { id: "7", pid: 123 });
+	const cancel = await receive();
+	assert.equal(cancel.method, "cancel");
+	reply(cancel);
+	const res3 = await receive();
+	assert.equal(res3.ok, false);
+	assert.match(res3.error.message, /win\.ref\("e608"\)\.press\(\)/);
+
+	// Oversized multi-screenshot runs trim oldest inline images to stay within the IPC frame limit.
+	send({
+		type: "run",
+		id: "many-shots",
+		timeoutMs: 10000,
+		session: { readOnly: true },
+		code: `
+			const w = await desktop.window('7');
+			for (let i = 0; i < 4; i++) await w.screenshot({ preview: true });
+			return "done";
+		`,
+	});
+	const bigData = "A".repeat(3 * 1024 * 1024);
+	const bigFrame = { ...frame, data: bigData };
+	for (const [method, value] of [
+		["getWindow", { id: "7", pid: 123 }],
+		["capture", { ...bigFrame, data: `1${bigData.slice(1)}` }],
+		["capture", { ...bigFrame, data: `2${bigData.slice(1)}` }],
+		["capture", { ...bigFrame, data: `3${bigData.slice(1)}` }],
+		["capture", { ...bigFrame, data: `4${bigData.slice(1)}` }],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		reply(req, value);
+	}
+	const res4 = await receive();
+	assert.equal(res4.ok, true);
+	const images = res4.payload.displays.filter(d => d.type === "image");
+	assert.equal(images.length, 2, "keeps newest images within 8 MB budget");
+	assert.equal(images.at(-1).data[0], "4", "keeps the most recent screenshot");
+	assert.ok(
+		res4.payload.displays.some(d => d.type === "text" && d.text.includes("earlier inline screenshot omitted")),
+		"notes omitted earlier screenshots",
+	);
+});
+
+test("el.fill falls back to click+type on web content, el.activate clicks non-AXPress links, and win.dialogs/batch/annotate work", { timeout: 5000 }, async t => {
+	const { receive, send, reply } = await startWorker(t);
+	const selectAllKey = process.platform === "darwin" ? "Meta" : "Ctrl";
+	const expectedTakeover = process.platform === "darwin" ? { takeover: true } : {};
+
+	// 1. el.fill() web fallback + submit
+	send({
+		type: "run",
+		id: "el-fill-web",
+		timeoutMs: 5000,
+		session: { readOnly: false },
+		code: `
+			const res = await desktop.ref("e10").fill("hello", { submit: true });
+			return res;
+		`,
+	});
+	const n1 = await receive();
+	assert.equal(n1.method, "axNode");
+	reply(n1, { ref: "e10", windowId: "7", role: "textfield" });
+	const sv = await receive();
+	assert.equal(sv.method, "axSetValue");
+	send({ type: "native-result", id: sv.id, ok: false, error: { message: "AX text writes cannot be verified in web content" } });
+	for (const [method, value, check] of [
+		["axNode", { ref: "e10", windowId: "7", role: "textfield" }],
+		["axClick", undefined, args => assert.deepEqual(args, { reference: "e10", opts: expectedTakeover })],
+		["keyChord", undefined, args => assert.deepEqual(args, { target: "7", keys: [selectAllKey, "a"], opts: expectedTakeover })],
+		["typeText", undefined, args => assert.deepEqual(args, { target: "7", text: "hello", opts: expectedTakeover })],
+		["keyChord", undefined, args => assert.deepEqual(args, { target: "7", keys: ["Enter"], opts: expectedTakeover })],
+		["capture", { target: "7", data: "iVBORw0KGgo=", mimeType: "image/png", width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, coordinateWidth: 1, coordinateHeight: 1 }],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		if (check) check(req.args);
+		reply(req, value);
+	}
+	const fillRes = await receive();
+	assert.equal(fillRes.ok, true, fillRes.error?.message);
+	assert.deepEqual(fillRes.payload.returnValue, { method: "keyboard", submitted: true });
+
+	// 2. Unverified el.activate() on a web link without AXPress automatically clicks
+	send({
+		type: "run",
+		id: "el-activate-link",
+		timeoutMs: 5000,
+		session: { readOnly: false },
+		code: `return await desktop.ref("e11").activate();`,
+	});
+	const frame = { target: "7", data: "iVBORw0KGgo=", mimeType: "image/png", width: 1, height: 1, sourceWidth: 1, sourceHeight: 1, coordinateWidth: 1, coordinateHeight: 1 };
+	for (const [method, value] of [
+		["axNode", { ref: "e11", windowId: "7", nativeRole: "AXLink", actions: ["AXShowMenu", "AXScrollToVisible"] }],
+		["axNode", { ref: "e11", windowId: "7", nativeRole: "AXLink", actions: ["AXShowMenu", "AXScrollToVisible"] }],
+		["axClick", undefined],
+		["capture", frame],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		reply(req, value);
+	}
+	const actRes = await receive();
+	assert.equal(actRes.ok, true, actRes.error?.message);
+	assert.deepEqual(actRes.payload.returnValue, { outcome: "dispatched", method: "click", inputSent: true });
+
+	// 3. win.batch() propagates takeover and stops early when a new dialog/sheet opens
+	send({
+		type: "run",
+		id: "win-batch-dialog",
+		timeoutMs: 5000,
+		session: { readOnly: false },
+		code: `
+			const w = await desktop.window("7");
+			const out = await w.batch([
+				{ action: "press", chord: "Meta+s" },
+				{ action: "type", text: "should-not-run" },
+			], { takeover: true });
+			const shot = await w.screenshot({ annotate: true, preview: true });
+			return { completed: out.completed, total: out.total, stoppedForDialog: out.stoppedForDialog, dialogIds: out.dialogs.map(d => d.id), hasAx: Boolean(shot.ax) };
+		`,
+	});
+	const baseWindows = [{ id: "7", pid: 123, app: "App", title: "Main", focused: true }];
+	const dialogWindow = { id: "8", pid: 123, app: "App", title: "Save As", focused: true };
+	for (const [method, value, check] of [
+		["getWindow", baseWindows[0]],
+		["listWindows", { windows: baseWindows }],
+		[
+			"batch",
+			{ completed: 1, total: 2, stoppedForDialog: true, dialogs: [dialogWindow] },
+			args => {
+				assert.equal(args.target, "7");
+				assert.deepEqual(args.steps, [
+					{ action: "press", keys: ["Meta", "s"] },
+					{ action: "type", text: "should-not-run" },
+				]);
+				assert.deepEqual(args.options, { takeover: true, stopOnDialog: true });
+			},
+		],
+		["observe", { capture: frame, accessibility: { text: "[e1] button Save", nodeCount: 1, truncated: false, visualRegions: [{ id: "v1", x: 10, y: 10, width: 40, height: 20, cx: 30, cy: 20 }] } }, args => assert.equal(args.axOptions.annotate, true)],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		if (check) check(req.args);
+		reply(req, value);
+	}
+	const batchRes = await receive();
+	assert.equal(batchRes.ok, true, batchRes.error?.message);
+	assert.deepEqual(batchRes.payload.returnValue, {
+		completed: 1,
+		total: 2,
+		stoppedForDialog: true,
+		dialogIds: ["8"],
+		hasAx: true,
+	});
+
+	// 4. win.waitUntil({changed}) uses captureDiff and screenshot({skipUnchanged: true}) omits duplicate images
+	send({
+		type: "run",
+		id: "wait-until-and-skip-unchanged",
+		timeoutMs: 5000,
+		session: { readOnly: true },
+		code: `
+			const w = await desktop.window("7");
+			const waited = await w.waitUntil({ changed: true }, { pollMs: 25, timeoutMs: 2000 });
+			const shot = await w.screenshot({ skipUnchanged: true, preview: true });
+			return { matched: waited.matched, ratio: waited.diff.changeRatio, unchanged: shot.unchanged };
+		`,
+	});
+	for (const [method, value] of [
+		["getWindow", baseWindows[0]],
+		["captureDiff", { changed: false, changeRatio: 0, width: 100, height: 100, fingerprint: "aaa" }],
+		["captureDiff", { changed: false, changeRatio: 0.0001, width: 100, height: 100, fingerprint: "aaa" }],
+		["captureDiff", { changed: true, changeRatio: 0.12, width: 100, height: 100, fingerprint: "bbb" }],
+		["capture", { ...frame, changed: false, changeRatio: 0.0, fingerprint: "bbb" }],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		reply(req, value);
+	}
+	const waitRes = await receive();
+	assert.equal(waitRes.ok, true, waitRes.error?.message);
+	assert.deepEqual(waitRes.payload.returnValue, { matched: true, ratio: 0.12, unchanged: true });
+	assert.equal(
+		waitRes.payload.displays.filter(d => d.type === "image").length,
+		0,
+		"skipUnchanged omits duplicate PNG image from model displays",
+	);
+
+	// 5. Standard capabilities: window management, cursorPosition, split mouse/key, paste, ocr/findText, scrollIntoView, apps.quit, openUrl
+	send({
+		type: "run",
+		id: "standard-computer-use-apis",
+		timeoutMs: 5000,
+		session: { readOnly: false },
+		code: `
+			const pos = await desktop.cursorPosition();
+			const w = await desktop.window("7");
+			await w.setBounds({ x: 50, y: 60, width: 900, height: 700 });
+			await w.minimize();
+			await w.restore();
+			await w.maximize();
+			await w.mouseDown(10, 20, { takeover: true });
+			await w.mouseUp(30, 40, { takeover: true });
+			await w.keyDown("Shift", { takeover: true });
+			await w.keyUp("Shift", { takeover: true });
+			await w.paste("hello world", { settleMs: 0, takeover: true });
+			const hits = await w.findText("save");
+			const el = await w.ref("e9");
+			const scrolled = await el.scrollIntoView();
+			const quitOk = await desktop.apps.quit("Notes");
+			await desktop.openUrl("https://example.com");
+			const clipImg = await desktop.clipboard.readImage();
+			return { pos, hitCount: hits.length, hitCx: hits[0]?.cx, scrollMethod: scrolled.method, quitOk, clipImgW: clipImg?.width };
+		`,
+	});
+	const pasteChord = process.platform === "darwin" ? ["Meta", "v"] : ["Ctrl", "v"];
+	for (const [method, value, check] of [
+		["cursorPosition", { x: 120, y: 340 }],
+		["getWindow", baseWindows[0]],
+		["setWindowBounds", { ...baseWindows[0], x: 50, y: 60, width: 900, height: 700 }],
+		["windowAction", null, args => assert.equal(args.action, "minimize")],
+		["windowAction", null, args => assert.equal(args.action, "restore")],
+		["windowAction", null, args => assert.equal(args.action, "maximize")],
+		["mouseDown", null, args => assert.deepEqual([args.x, args.y], [10, 20])],
+		["mouseUp", null, args => assert.deepEqual([args.x, args.y], [30, 40])],
+		["keyDown", null, args => assert.equal(args.key, "Shift")],
+		["keyUp", null, args => assert.equal(args.key, "Shift")],
+		["clipboardRead", "prior clipboard"],
+		["clipboardWrite", null, args => assert.equal(args.text, "hello world")],
+		["keyChord", null, args => assert.deepEqual(args.keys, pasteChord)],
+		["clipboardWrite", null, args => assert.equal(args.text, "prior clipboard")],
+		["ocr", { text: "Save Document\nCancel", lines: [{ text: "Save Document", x: 10, y: 20, width: 80, height: 20, cx: 50, cy: 30 }, { text: "Cancel", x: 100, y: 20, width: 50, height: 20, cx: 125, cy: 30 }], width: 200, height: 100, engine: "test" }],
+		["axNode", { ref: "e9", windowId: "7", role: "button", nativeRole: "AXButton", title: "Go", enabled: true, focused: false, childCount: 0, actions: ["AXPress", "AXScrollToVisible"], x: 10, y: 20, width: 40, height: 20 }],
+		["axNode", { ref: "e9", windowId: "7", role: "button", nativeRole: "AXButton", title: "Go", enabled: true, focused: false, childCount: 0, actions: ["AXPress", "AXScrollToVisible"], x: 10, y: 20, width: 40, height: 20 }],
+		["axPerform", null, args => assert.equal(args.action, "AXScrollToVisible")],
+		["axNode", { ref: "e9", windowId: "7", role: "button", nativeRole: "AXButton", title: "Go", enabled: true, focused: false, childCount: 0, actions: ["AXPress", "AXScrollToVisible"], x: 10, y: 20, width: 40, height: 20 }],
+		["quitApplication", true, args => assert.deepEqual(args, { id: "Notes", force: false })],
+		["openUrl", null, args => assert.equal(args.url, "https://example.com")],
+		["clipboardReadImage", { data: "AQID", width: 64, height: 48 }],
+		["capture", frame],
+		["retire", undefined],
+		["capabilities", {}],
+	]) {
+		const req = await receive();
+		assert.equal(req.method, method);
+		if (check) check(req.args);
+		reply(req, value);
+	}
+	const stdRes = await receive();
+	assert.equal(stdRes.ok, true, stdRes.error?.message);
+	assert.deepEqual(stdRes.payload.returnValue, {
+		pos: { x: 120, y: 340 },
+		hitCount: 1,
+		hitCx: 50,
+		scrollMethod: "ax",
+		quitOk: true,
+		clipImgW: 64,
+	});
+});

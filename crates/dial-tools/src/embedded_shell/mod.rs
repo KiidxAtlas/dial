@@ -41,16 +41,21 @@ pub fn host_exe() -> io::Result<PathBuf> {
     }
 }
 
-/// Cargo puts test harnesses in `deps/` as `<name>-<16 hex digits>`.
+/// Cargo names test harnesses `<name>-<16 hex digits>` and puts them in `deps/`, or in
+/// `build/<package>/<same hash>/out/` under its newer build-directory layout.
 fn is_test_binary(exe: &Path) -> bool {
-    exe.parent().is_some_and(|dir| dir.ends_with("deps"))
+    let Some((_, hash)) = exe
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.rsplit_once('-'))
+    else {
+        return false;
+    };
+    hash.len() == 16
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
         && exe
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| stem.rsplit_once('-'))
-            .is_some_and(|(_, hash)| {
-                hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
+            .parent()
+            .is_some_and(|dir| dir.ends_with("deps") || dir.ends_with(Path::new(hash).join("out")))
 }
 
 /// Writes `script` to a fresh single-use file in `scratch` and returns the host program and its
@@ -187,6 +192,9 @@ pub fn run_host_with_state(script_path: &Path, state_path: Option<&Path>) -> i32
     // A current-thread runtime deadlocks there. Two workers keep the per-command cost small.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        // Pipeline stages run on pool threads; give nested functions there the depth they have on
+        // the main thread.
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
     {

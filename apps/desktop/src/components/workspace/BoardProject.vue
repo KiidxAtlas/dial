@@ -307,17 +307,17 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(reload); log.reset(); unli
 <style scoped>
 .project { display: flex; flex-direction: column; flex: 1 0 auto !important; min-width: 0; gap: 9px; } .project > * { flex: none; } .project > button { align-self: start; } .toolchain { margin-left: auto; align-self: center; }
 .review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; min-width: 0; }
-.review { background: var(--bubble); padding: 10px; border-radius: var(--radius-sm); overflow-wrap: anywhere; font-size: 12px; }
+.review { background: var(--bubble); padding: 10px; border-radius: var(--radius-sm); overflow-wrap: anywhere; font-size: var(--text-sm); }
 p { margin: 0; }
-label { display: grid; gap: 5px; font-size: 12px; color: var(--text-muted); min-width: 0; }
+label { display: grid; gap: 5px; font-size: var(--text-sm); color: var(--text-muted); min-width: 0; }
 button, select, input, textarea { background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); padding: 6px 9px; font: inherit; font-size: var(--text-sm); }
-select, input { width: 100%; min-width: 0; box-sizing: border-box; } button { cursor: pointer; } button:disabled { opacity: .55; cursor: default; } .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-small, p { color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; } .error { color: var(--danger); }
+select, input { width: 100%; min-width: 0; box-sizing: border-box; } button { cursor: pointer; } button:not(:disabled):hover { background: var(--hover); } button:disabled { opacity: var(--disabled); cursor: default; } .primary { background: var(--primary); border-color: transparent; color: var(--bg); font-weight: 500; } .primary:not(:disabled):hover { background: var(--primary-hover); }
+small, p { color: var(--text-muted); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; } .error { color: var(--danger); }
 .row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--space-sm); align-items: end; }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-xs-sm); }
 .editor { font: 12px/1.5 var(--font-mono, monospace); resize: none; background: var(--bg); white-space: pre; tab-size: 2; width: 100%; box-sizing: border-box; }
 pre { font: 12px/1.5 var(--font-mono, monospace); background: var(--bubble); margin: 0; padding: var(--space-sm-md); overflow: auto; max-height: 30vh; border-radius: var(--radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
-details { display: grid; gap: var(--space-sm); } summary { cursor: pointer; font-size: 12px; color: var(--text-muted); } details > * + * { margin-top: var(--space-sm); }
+details { display: grid; gap: var(--space-sm); } summary { cursor: pointer; font-size: var(--text-sm); color: var(--text-muted); } details > * + * { margin-top: var(--space-sm); }
 code { font-family: var(--font-mono, monospace); }
 .project > .editor { flex: 1 0 200px; }
 </style>

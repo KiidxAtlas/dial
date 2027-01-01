@@ -8,16 +8,16 @@ use super::super::search::SearchResult;
 use super::{HttpRequest, Parsed, Query, Recency, iso_date};
 use serde_json::{Value, json};
 
-const BRAVE_URL: &str = "https://api.search.brave.com/res/v1/web/search";
-const TAVILY_URL: &str = "https://api.tavily.com/search";
-const EXA_URL: &str = "https://api.exa.ai/search";
-const SERPER_URL: &str = "https://google.serper.dev/search";
-const KAGI_URL: &str = "https://kagi.com/api/v1/search";
-const JINA_URL: &str = "https://s.jina.ai";
+pub(super) const BRAVE_URL: &str = "https://api.search.brave.com/res/v1/web/search";
+pub(super) const TAVILY_URL: &str = "https://api.tavily.com/search";
+pub(super) const EXA_URL: &str = "https://api.exa.ai/search";
+pub(super) const SERPER_URL: &str = "https://google.serper.dev/search";
+pub(super) const KAGI_URL: &str = "https://kagi.com/api/v1/search";
+pub(super) const JINA_URL: &str = "https://s.jina.ai";
 pub const BING_URL: &str = "https://api.bing.microsoft.com/v7.0/search";
 const GOOGLE_URL: &str = "https://www.googleapis.com/customsearch/v1";
-const FIRECRAWL_URL: &str = "https://api.firecrawl.dev/v2/search";
-const PARALLEL_URL: &str = "https://api.parallel.ai/v1beta/search";
+pub(super) const FIRECRAWL_URL: &str = "https://api.firecrawl.dev/v2/search";
+pub(super) const PARALLEL_URL: &str = "https://api.parallel.ai/v1beta/search";
 const ZAI_URL: &str = "https://api.z.ai/api/paas/v4/web_search";
 
 /// Result count within a provider's accepted range.
@@ -122,6 +122,12 @@ pub fn exa(query: &Query, key: &str) -> HttpRequest {
         "type": "auto",
         "contents": {"summary": {"query": query.text}},
     });
+    if let Some(intent) = query.intent {
+        if intent == super::super::strategy::Intent::Quick {
+            body["type"] = json!("lite");
+        }
+        body["contents"] = json!({"highlights": true});
+    }
     if let Some(recency) = query.recency {
         let start = iso_date(query.today - recency.days());
         body["startPublishedDate"] = json!(format!("{start}T00:00:00.000Z"));
@@ -136,9 +142,25 @@ pub fn parse_exa(value: &Value) -> Result<Parsed, String> {
     let results = items
         .iter()
         .filter_map(|item| {
-            let snippet = text(item, "summary")
-                .or_else(|| text(item, "text"))
-                .unwrap_or_else(|| join_parts(strings(item, "highlights")));
+            let passages = join_parts(strings(item, "highlights"));
+            let mut snippet = if passages.is_empty() {
+                text(item, "summary")
+                    .or_else(|| text(item, "text"))
+                    .unwrap_or_default()
+            } else {
+                passages
+            };
+            if let Some(date) = item["publishedDate"].as_str().and_then(|s| s.get(..10))
+                && date.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 4 | 7) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+            {
+                snippet = format!("[{date}] {snippet}");
+            }
             result(text(item, "title"), text(item, "url"), snippet)
         })
         .collect();

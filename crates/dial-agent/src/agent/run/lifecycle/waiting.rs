@@ -151,9 +151,10 @@ impl Agent<'_> {
                 self.background
                     .unattended_wait_noticed
                     .extend(requested.iter().cloned());
+                let job_control = self.job_control_available();
                 self.background
                     .notices
-                    .push(unattended_running_notice(&requested));
+                    .push(unattended_running_notice(&requested, job_control));
                 self.record(
                     self.cur_step,
                     "background_wait_skipped",
@@ -261,7 +262,7 @@ impl Agent<'_> {
                                 .attended_wait_noticed
                                 .extend(running.iter().cloned());
                             self.background.notices.push(format!(
-                                "[Still running after {}s; automatic wait ended]\n{}\nContinue independent work first. Check `jobs` action=output for progress or a prompt. When blocked, use action=wait with a timeout. These jobs still need an exit result before reporting success.",
+                                "[Still running after {}s; automatic wait ended]\n{}\nContinue independent work first instead of polling. Use `jobs` action=output only if you need to inspect a prompt or current output; when blocked on the job, use `jobs` action=wait with a timeout. Wait for an exit result before claiming the job succeeded.",
                                 max_wait.as_secs(), running.join("\n")
                             ));
                             break "job_wait_bound";
@@ -269,9 +270,10 @@ impl Agent<'_> {
                         self.background
                             .unattended_wait_noticed
                             .extend(running.iter().cloned());
+                        let job_control = self.job_control_available();
                         self.background
                             .notices
-                            .push(unattended_running_notice(&running));
+                            .push(unattended_running_notice(&running, job_control));
                         break "unattended_bound";
                     }
                 }
@@ -385,7 +387,13 @@ impl Agent<'_> {
     }
 }
 
-fn unattended_running_notice(running: &[String]) -> String {
+fn unattended_running_notice(running: &[String], job_control_available: bool) -> String {
+    if !job_control_available {
+        return format!(
+            "[Unattended run: background work is still running]\n{}\nNo user can steer this run, so Dial stopped waiting. Durable job control is unavailable; wait for finite work to exit or stop session services before finishing. Later completion waits skip these jobs.",
+            running.join("\n")
+        );
+    }
     format!(
         "[Unattended run: background work is still running]\n{}\nNo user can steer this run, so Dial stopped waiting. For a service that must stay up, stop it and use `jobs` action=start persist=true name=<name> (without ready), then confirm it serves. Otherwise use `jobs` action=wait with a bounded timeout if you need its result, or action=kill to stop it. Later completion waits skip these jobs.",
         running.join("\n")

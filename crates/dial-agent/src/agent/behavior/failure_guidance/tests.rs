@@ -75,6 +75,32 @@ fn native_write_refusal_selects_permission_guidance_without_shell_workaround() {
     );
 }
 #[test]
+fn web_pivot_requires_repeated_failed_checks_and_never_copies_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::tools::Workspace::new(dir.path()).unwrap();
+    let mut engine = crate::agent::run::engine::Engine::default();
+    let mut check = call("bash");
+    check.id = "focused-check:private-test".into();
+    for (exit, expected) in [(101, false), (0, false), (101, false), (101, true)] {
+        let mut output = if exit == 0 {
+            ToolOutput::ok("ok".into())
+        } else {
+            ToolOutput::err("assertion failed: private-data")
+        }
+        .with_process(process(exit));
+        engine.settle(&workspace, &check, &mut output, Default::default(), |_| {
+            false
+        });
+        assert!(engine.web_cue(|| false).is_none());
+        assert_eq!(engine.web_cue(|| true).is_some(), expected);
+    }
+    let cue = engine.web_cue(|| true).unwrap();
+    assert!(!cue.to_string().contains("private-"));
+    engine.note_research_reply(&[cue], std::time::Duration::ZERO);
+    assert!(engine.web_cue(|| true).is_none());
+}
+
+#[test]
 fn observed_checks_distinguish_environment_code_and_incomplete_evidence() {
     let mut call = call("bash");
     call.id = "focused-check:related Python tests: probe".into();
@@ -91,6 +117,77 @@ fn observed_checks_distinguish_environment_code_and_incomplete_evidence() {
         classify(&call, &missing).unwrap().0,
         "verification_unavailable"
     );
+}
+
+#[test]
+fn shell_diagnostics_keep_nonzero_receipts_without_inventing_test_failures() {
+    let search = r#"timeout 30 python3 suite.py; grep -nE 'unused|deprecated' *.py"#;
+    let perl = "Can't locate Example/Helper.pm in @INC (you may need to install the Example::Helper module) at suite.pl line 2.\nBEGIN failed--compilation aborted at suite.pl line 2.";
+    for (command, text, exit, category) in [
+        (search, "OK", 1, "trailing_search_no_match"),
+        ("perl suite.pl", perl, 2, "verification_environment"),
+    ] {
+        for explicit in [false, true] {
+            let mut call = call("bash");
+            call.arguments = json!({"command":command,"check":explicit});
+            let output = ToolOutput::err(text).with_process(process(exit));
+            assert_eq!(classify(&call, &output).unwrap().0, category);
+            assert_eq!(result_kind(&call, &output, explicit), ResultKind::Uncertain);
+            assert!(crate::agent::verify::verification::check_failed(&output));
+        }
+    }
+    for (command, text) in [
+        (search, "AssertionError: wrong output".to_owned()),
+        (search, "not ok 1 - regression".to_owned()),
+        (
+            "perl suite.pl",
+            format!("{perl}\nAssertionError: wrong output"),
+        ),
+        ("pytest; grep -nq expected log", "OK".to_owned()),
+    ] {
+        let mut call = call("bash");
+        call.arguments = json!({"command":command,"check":true});
+        let output = ToolOutput::err(text).with_process(process(1));
+        assert_eq!(
+            result_kind(&call, &output, true),
+            ResultKind::FailedVerification
+        );
+    }
+}
+
+#[test]
+fn aggregate_exit_after_inspection_is_not_a_test_verdict() {
+    let mut call = call("bash");
+    for (command, text, ambiguous) in [
+        (
+            "set -e\npython client.py\nrm client.py\nhead server.py; cat log\nfor p in /proc/*; do tr x y < $p/cmdline | grep server && echo pid; done; true",
+            "OK",
+            true,
+        ),
+        ("cargo test && ps aux", "", true),
+        ("cargo test; cat missing", "assertion failed", false),
+        ("ps aux; cargo test", "OK", false),
+        ("pytest; rc=$?; cat log; exit $rc", "OK", false),
+        ("pytest && grep -q expected log", "OK", false),
+        ("pytest || cat log", "OK", false),
+        ("pytest; cat log; [[ -e result ]]", "OK", false),
+        ("python -c 'print(\"; cat log\")'", "OK", false),
+    ] {
+        call.arguments = json!({"check":true,"command":command});
+        let output = ToolOutput::err(text).with_process(process(1));
+        let kind = if ambiguous {
+            ResultKind::Uncertain
+        } else {
+            ResultKind::FailedVerification
+        };
+        assert_eq!(result_kind(&call, &output, true), kind, "{command}");
+        assert_eq!(
+            classify(&call, &output).unwrap().0 == "verification_ambiguous",
+            ambiguous,
+            "{command}"
+        );
+        assert!(crate::agent::verify::verification::check_failed(&output));
+    }
 }
 
 #[test]
@@ -866,6 +963,25 @@ fn command_shape_hints_name_filter_exits_async_jobs_and_absent_listeners() {
             .unwrap()
             .contains("detached_job")
     );
+    assert!(
+        hint(
+            "nohup setsid python3 /tmp/server.py >log 2>&1 </dev/null &",
+            &started
+        )
+        .unwrap()
+        .contains("detached_job")
+    );
+    for lookup in [
+        "which nohup setsid",
+        "command -v setsid",
+        "echo setsid",
+        "ls -la /app; which nohup setsid",
+    ] {
+        assert!(
+            hint(lookup, &started).is_none(),
+            "unexpected detached_job notice for non-invocation: {lookup}"
+        );
+    }
     let slept = hint(
         "cd /app && (make -j4 > build.log 2>&1) & sleep 240; tail build.log",
         &started,

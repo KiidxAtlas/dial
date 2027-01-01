@@ -151,13 +151,8 @@ pub fn apply_edits(cur: &[String], cur_seen: &[bool], edits: &[Edit]) -> Applied
 
 // ------------------------------------------------------------------ preview
 
-pub fn preview_rows<S: AsRef<str>>(
-    lines: &[S],
-    regions: &[(usize, usize)],
-    context: usize,
-    max_rows: usize,
-) -> (String, Vec<(usize, usize)>) {
-    let len = lines.len();
+/// `regions` with `context` rows around each, clamped to the file; spans that touch are merged.
+fn wanted_spans(len: usize, regions: &[(usize, usize)], context: usize) -> Vec<(usize, usize)> {
     let mut wanted: Vec<(usize, usize)> = Vec::new();
     for &(first, last) in regions {
         if len == 0 {
@@ -173,10 +168,72 @@ pub fn preview_rows<S: AsRef<str>>(
             _ => wanted.push((lo, hi)),
         }
     }
+    wanted
+}
+
+pub fn preview_rows<S: AsRef<str>>(
+    lines: &[S],
+    regions: &[(usize, usize)],
+    context: usize,
+    max_rows: usize,
+) -> (String, Vec<(usize, usize)>) {
+    let wanted = wanted_spans(lines.len(), regions, context);
+    render_rows(lines, &wanted, &[], max_rows)
+}
+
+/// Rows kept at each end of a block whose middle [`preview_edit`] leaves out.
+const AUTHORED_EDGE: usize = 1;
+
+/// [`preview_rows`] for an edit whose author already has the new text: the middle of each changed
+/// region becomes one [`authored_gap`] line, while its edges and the context keep their numbers.
+/// Only for lines saved exactly as sent.
+pub fn preview_edit<S: AsRef<str>>(
+    lines: &[S],
+    regions: &[(usize, usize)],
+    context: usize,
+    max_rows: usize,
+) -> (String, Vec<(usize, usize)>) {
+    let gaps: Vec<(usize, usize)> = regions
+        .iter()
+        // A gap of one row would save nothing.
+        .filter(|&&(first, last)| last + 1 >= first + 2 * AUTHORED_EDGE + 2)
+        .map(|&(first, last)| (first + AUTHORED_EDGE, last - AUTHORED_EDGE))
+        .collect();
+    render_rows(
+        lines,
+        &wanted_spans(lines.len(), regions, context),
+        &gaps,
+        max_rows,
+    )
+}
+
+const GAP_PREFIX: &str = "… lines ";
+const GAP_SUFFIX: &str = " are as you sent them";
+
+/// The inclusive rows a [`preview_edit`] line leaves out. Source rows always start with a number,
+/// so no file content reads as a gap.
+pub fn authored_gap(line: &str) -> Option<(usize, usize)> {
+    let (first, last) = line
+        .strip_prefix(GAP_PREFIX)?
+        .strip_suffix(GAP_SUFFIX)?
+        .split_once('-')?;
+    let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+    (first <= last).then_some((first, last))
+}
+
+/// Number the `wanted` spans, up to `max_rows` rows. Each of `gaps` inside them is one line and
+/// no row. Returns the text and the rows shown in full.
+fn render_rows<S: AsRef<str>>(
+    lines: &[S],
+    wanted: &[(usize, usize)],
+    gaps: &[(usize, usize)],
+    max_rows: usize,
+) -> (String, Vec<(usize, usize)>) {
     let mut text = String::new();
     let mut rows = 0;
     let mut shown = Vec::new();
     let mut omitted = 0;
+    let mut gaps = gaps.iter().peekable();
     for (index, &(lo, hi)) in wanted.iter().enumerate() {
         if rows >= max_rows {
             omitted += hi - lo + 1;
@@ -185,8 +242,17 @@ pub fn preview_rows<S: AsRef<str>>(
         if index > 0 {
             text.push_str("…\n");
         }
-        let take_hi = hi.min(lo + (max_rows - rows) - 1);
-        for n in lo..=take_hi {
+        let mut n = lo;
+        while n <= hi {
+            if let Some(&(first, last)) = gaps.next_if(|gap| gap.0 == n) {
+                text.push_str(&format!("{GAP_PREFIX}{first}-{last}{GAP_SUFFIX}\n"));
+                n = last + 1;
+                continue;
+            }
+            if rows == max_rows {
+                omitted += hi - n + 1;
+                break;
+            }
             let (shown_text, cut) = truncate_chars(lines[n - 1].as_ref(), PREVIEW_LINE_CAP);
             text.push_str(&format!(
                 "{n}:{shown_text}{}\n",
@@ -195,9 +261,9 @@ pub fn preview_rows<S: AsRef<str>>(
             if !cut {
                 shown.push((n, n));
             }
+            rows += 1;
+            n += 1;
         }
-        rows += take_hi - lo + 1;
-        omitted += hi - take_hi;
     }
     if omitted > 0 {
         text.push_str(&format!(

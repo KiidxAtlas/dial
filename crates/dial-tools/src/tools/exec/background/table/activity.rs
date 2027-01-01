@@ -1,6 +1,7 @@
 //! Advisory phases only. Keep counts, not task names, paths or prompt text.
 
 use super::super::{BlockHint, blocking_hint, plain_terminal};
+use crate::tools::exec::execution::test_progress::TestCounts;
 
 const TESTS_FINISHED: &str = "tests finished";
 const BUILD_FINISHED: &str = "build finished";
@@ -13,30 +14,25 @@ pub(super) fn finished(phase: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Progress {
     last: Option<Phase>,
+    tests: TestCounts,
 }
 
 #[derive(Clone, Copy)]
 enum Phase {
     Step(&'static str),
     Building(u32, u32),
-    Tests(u32, u32),
+    /// Counted in [`Progress::tests`].
+    Tests,
+    Collected(u32),
     Percent(u32),
 }
 
 impl Progress {
     pub(super) fn observe(&mut self, line: &str) {
-        if let Some(phase) = parse(line) {
+        if self.tests.observe(line) {
+            self.last = Some(Phase::Tests);
+        } else if let Some(phase) = parse(line) {
             self.last = Some(phase);
-        } else if line.starts_with("test ")
-            && line.contains(" ... ")
-            && let Some(Phase::Tests(done, total)) = &mut self.last
-            && *done < *total
-            && matches!(
-                line.rsplit_once(" ... "),
-                Some((_, "ok" | "FAILED" | "ignored"))
-            )
-        {
-            *done += 1;
         }
     }
 
@@ -67,7 +63,8 @@ impl Progress {
         Some(match phase? {
             Phase::Step(label) => label.to_owned(),
             Phase::Building(done, total) => format!("building {done}/{total}"),
-            Phase::Tests(done, total) => format!("testing {done}/{total}"),
+            Phase::Tests => self.tests.status().unwrap_or_else(|| "testing".into()),
+            Phase::Collected(total) => format!("testing 0/{total}"),
             Phase::Percent(percent) => format!("testing {percent}%"),
         })
     }
@@ -90,17 +87,10 @@ fn parse(line: &str) -> Option<Phase> {
             let (done, total) = (done.parse().ok()?, total.parse().ok()?);
             return (done <= total && total != 0).then_some(Phase::Building(done, total));
         }
-        "running" => {
-            let (total, what) = rest.split_once(' ')?;
-            if matches!(what, "test" | "tests") {
-                return Some(Phase::Tests(0, total.parse().ok()?));
-            }
-            return None;
-        }
         "collected" => {
             let (total, what) = rest.split_once(' ')?;
             if matches!(what, "item" | "items") {
-                return Some(Phase::Tests(0, total.parse().ok()?));
+                return Some(Phase::Collected(total.parse().ok()?));
             }
             return None;
         }

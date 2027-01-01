@@ -6,6 +6,8 @@ import { ref, shallowReactive } from "vue";
 import type { DynamicImportLanguageRegistration, HighlighterCore } from "shiki/core";
 import { diagramName } from "./diagram";
 import { appearance } from "./appearance";
+import { codeAddress, fileHref, fileReference, findFileReferences, type FileReference } from "./fileReferences";
+import { isProjectRelativePath } from "./paths";
 
 /** Code colours for each theme; the page picks one through the `--shiki-light`/`--shiki-dark` variables. */
 export const THEMES = { dark: "vesper", light: "github-light" } as const;
@@ -160,14 +162,39 @@ md.core.ruler.after('inline', 'task-items', state => {
     tokens[i - 2].attrJoin('class', 'task-item');
   }
 });
+// Linkify reads `main.rs` or `README.md` as a website, because the extension is also a domain
+// ending. Turn those back into text, joined to their neighbours, so the file rules below see them.
+md.core.ruler.after('linkify', 'file-names', state => {
+  for (const token of state.tokens) {
+    const children = token.children;
+    if (!children?.some(child => child.type === 'link_open' && child.markup === 'linkify')) continue;
+    const out: Token[] = [];
+    const text = (child: Token) => {
+      const last = out.at(-1);
+      if (last?.type === 'text') last.content += child.content;
+      else out.push(child);
+    };
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i], name = children[i + 1];
+      if (child.type === 'link_open' && child.markup === 'linkify' && name?.type === 'text'
+        && !name.content.includes('/') && findFileReferences(name.content).length) {
+        text(name);
+        i += 2;
+      } else if (child.type === 'text') text(child);
+      else out.push(child);
+    }
+    token.children = out;
+  }
+});
 const renderImage = md.renderer.rules.image!;
 md.renderer.rules.image = (tokens, idx, options, env: RenderEnv, renderer) => {
   const token = tokens[idx];
-  const src = token.attrGet("src");
+  // The app reads local images by path, inside the project only.
+  const src = token.attrGet("src")?.replace(/^file:\/\/(?:localhost)?(?:\/(?=[a-z]:))?/i, '');
   const inlineGif = src && /^data:image\/gif[;,]/i.test(src);
   const alt = renderer.renderInlineAsText(token.children ?? [], options, env) || (inlineGif ? 'Animation' : src || 'image');
-  const relative = src && /^(?![\\/]|[a-z][a-z\d+.-]*:)[^?#]+$/i.test(src);
-  const media = relative && src.match(/\.(gif|mp4|m4v|mov|webm)$/i);
+  const local = src && /^(?:[a-z]:(?:[\\/]|%5C)|(?![\\/]{2}|[a-z][a-z\d+.-]*:))[^?#]+$/i.test(src);
+  const media = local && src.match(/\.(gif|mp4|m4v|mov|webm)$/i);
   if (src && (media || inlineGif)) {
     const kind = inlineGif || /\.gif$/i.test(src) ? 'gif' : 'video';
     const player = `<span data-workspace-media="${escape(src)}" data-kind="${kind}">${escape(alt)}</span>`;
@@ -177,9 +204,9 @@ md.renderer.rules.image = (tokens, idx, options, env: RenderEnv, renderer) => {
     (env.linkPlayers ??= []).push(player);
     return escape(alt);
   }
-  // Relative raster images belong to the workspace and load through the app. The CSP blocks every
+  // Local raster images belong to the workspace and load through the app. The CSP blocks every
   // other image except inline data, so show those as a link or label instead of a broken icon.
-  if (relative && /\.(png|jpe?g|webp)$/i.test(src)) {
+  if (local && /\.(png|jpe?g|webp)$/i.test(src)) {
     token.attrSet("data-workspace-image", src);
     token.attrs?.splice(token.attrIndex("src"), 1);
     return renderImage(tokens, idx, options, env, renderer);
@@ -237,6 +264,39 @@ function imageLink(path: string, inner: string) {
   return `<a href="${escape(encodeURI(path))}" class="image-path" data-image-path="${escape(path)}">${inner}</a>`;
 }
 
+/** Names many folders share say little without the folder. */
+const SHARED_NAME = /^(?:index|main|mod|lib|tests?|readme|package|cargo|__init__|styles?|config)\.[^.]+$/i;
+
+function fileLink(reference: FileReference) {
+  const { path, start, end } = reference;
+  const parts = path.split(/[\\/]/), name = parts.at(-1)!;
+  const shown = SHARED_NAME.test(name) ? parts.slice(-2).join('/') : name;
+  const line = start ? `:${start}${end && end !== start ? `-${end}` : ''}` : '';
+  return `<a href="${escape(fileHref(reference))}" class="file-path file-ref" title="${escape(path + line)}">${escape(shown)}${line && `<small>${line}</small>`}</a>`;
+}
+
+/** Inline code that is only a file, a folder ending in `/`, or an address opens like a link. */
+function codeLink(code: string, html: string): string {
+  const url = codeAddress(code);
+  if (url) return `<a href="${escape(url)}">${html}</a>`;
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(code)) return html;
+  if (isImageCode(code)) return imageLink(code, html);
+  const file = fileReference(code);
+  if (file) return fileLink(file);
+  const folder = code.replace(/^\.\//, '');
+  return /^[\w@.+/-]+\/$/.test(folder) && isProjectRelativePath(folder.slice(0, -1))
+    ? `<a href="${escape(encodeURI(folder))}" class="file-path">${html}</a>` : html;
+}
+
+function textWithFiles(text: string): string {
+  let out = '', last = 0;
+  for (const { start, end, reference } of findFileReferences(text)) {
+    out += escape(text.slice(last, start)) + fileLink(reference);
+    last = end;
+  }
+  return out + escape(text.slice(last));
+}
+
 // markdown-it emits balanced link tokens. Carry their state forward rather than
 // rescanning the preceding siblings for every text and inline code token.
 for (const type of ['link_open', 'link_close']) {
@@ -253,9 +313,7 @@ for (const type of ['link_open', 'link_close']) {
 md.renderer.rules.code_inline = (tokens, idx, _options, env: RenderEnv) => {
   const code = tokens[idx].content;
   const html = `<code>${escape(code)}</code>`;
-  return !env.inLink && isImageCode(code.trim()) && !/^[a-z][a-z\d+.-]*:/i.test(code.trim())
-    ? imageLink(code.trim(), html)
-    : html;
+  return env.inLink ? html : codeLink(code.trim(), html);
 };
 md.renderer.rules.text = (tokens, idx, _options, env: RenderEnv) => {
   const text = tokens[idx].content;
@@ -264,10 +322,10 @@ md.renderer.rules.text = (tokens, idx, _options, env: RenderEnv) => {
   let last = 0;
   for (const m of text.matchAll(IMAGE_TEXT)) {
     const start = m.index! + m[1].length;
-    out += escape(text.slice(last, start)) + imageLink(m[2], escape(m[2]));
+    out += textWithFiles(text.slice(last, start)) + imageLink(m[2], escape(m[2]));
     last = start + m[2].length;
   }
-  return out + escape(text.slice(last));
+  return out + textWithFiles(text.slice(last));
 };
 
 interface RenderEnv {

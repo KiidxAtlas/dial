@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub const DEFAULT_SEARCH_URL: &str = "https://html.duckduckgo.com/html/?q={query}";
 
-#[derive(Debug, PartialEq, Eq, Clone, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchResult {
     pub title: String,
     pub url: String,

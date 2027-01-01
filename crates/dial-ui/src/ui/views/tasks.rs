@@ -354,7 +354,7 @@ pub fn card_rows(tasks: &[(Task, bool)], width: usize, theme: &Theme, expanded: 
 }
 
 /// The new list with each task flagged when the call changed it: a status or note change, a new
-/// task, or one that replaced another. Matching is by content, so pruning closed tasks does not
+/// task, or one that replaced another. Matching is by content, so archiving closed tasks does not
 /// flag every shifted row. A first plan flags nothing.
 pub fn changes(old: &TodoList, new: &TodoList) -> Vec<(Task, bool)> {
     new.tasks()

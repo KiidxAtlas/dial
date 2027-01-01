@@ -119,35 +119,30 @@ test("buildPickerGroups collapses large providers by default, expands on search 
 
   // Providers exclude local-only mlx and include counts.
   assert.deepEqual(pickerProviders(models), [
-    { provider: "anthropic", count: 1 },
-    { provider: "chatgpt", count: 1 },
-    { provider: "openrouter", count: 20 },
+    { provider: "anthropic", count: 1, hasVerifiedChat: false },
+    { provider: "chatgpt", count: 1, hasVerifiedChat: false },
+    { provider: "openrouter", count: 20, hasVerifiedChat: false },
   ]);
 
-  // Default "all" view keeps Your models, Downloaded, and compact chatgpt inline, collapsing openrouter.
   const browsing = buildPickerGroups(models, { query: "", filter: "all", isCurrent });
-  assert.deepEqual(
-    browsing.map((g) => ({ title: g.title, shown: g.rows.length, hidden: g.hiddenCount })),
-    [
-      { title: "Your models", shown: 1, hidden: 0 },
-      { title: "Downloaded models", shown: 1, hidden: 0 },
-      { title: "chatgpt", shown: 1, hidden: 0 },
-      { title: "openrouter", shown: 0, hidden: 20 },
-    ],
-  );
+  assert.deepEqual(browsing.map(g => [g.title, g.rows.map(modelKey)]), [
+    ['Your models', ['anthropic/claude-main']], ['Local', ['mlx/local-qwen']], ['Discover', ['chatgpt/gpt-6-astra']],
+  ]);
+  assert.deepEqual(browsing[2].collapsed, [{ provider: 'openrouter', count: 20 }]);
+  const expanded = buildPickerGroups(models, { query: '', filter: 'all', isCurrent, expandedProviders: new Set(['openrouter']) });
+  assert.deepEqual(expanded[2].rows, [models[1], ...openrouter]);
 
   // Searching immediately shows matching openrouter rows without collapsing.
   const searched = buildPickerGroups(models, { query: "model-1", filter: "all", isCurrent });
-  const orGroup = searched.find((g) => g.provider === "openrouter");
-  assert.ok(orGroup);
-  assert.equal(orGroup.hiddenCount, 0);
+  const [orGroup] = searched;
+  assert.deepEqual(orGroup.collapsed, []);
   assert.equal(orGroup.rows.length, 11); // model-1 and model-10..19
 
   // Selecting the openrouter provider filter shows all 20 rows immediately.
   const filtered = buildPickerGroups(models, { query: "", filter: "openrouter", isCurrent });
   assert.equal(filtered.length, 1);
   assert.equal(filtered[0].rows.length, 20);
-  assert.equal(filtered[0].hiddenCount, 0);
+  assert.equal(filtered[0].provider, 'openrouter');
 });
 
 test("newest orders dated models across providers and keeps undated matches last", () => {
@@ -159,8 +154,8 @@ test("newest orders dated models across providers and keeps undated matches last
   const models = [older, unknown, newer, tied, invalid];
   const options = { query: '', filter: 'all', sort: 'newest', isCurrent: m => m === older, inlineLimit: 0 };
   const groups = buildPickerGroups(models, options);
-  assert.deepEqual(groups.map(g => [g.title, g.rows, g.hiddenCount]), [
-    ['Newest first', [newer, tied, older], 0], ['Date unavailable', [unknown, invalid], 0],
+  assert.deepEqual(groups.map(g => [g.title, g.rows]), [
+    ['Newest first', [newer, tied, older]], ['Date unavailable', [unknown, invalid]],
   ]);
   const sorted = over => buildPickerGroups(models, { ...options, ...over }).flatMap(g => g.rows);
   assert.deepEqual(sorted({ query: 'fast', filter: 'anthropic' }), [older, invalid]);
@@ -178,13 +173,34 @@ test("one on-device filter includes Apple, MLX, and downloads without separate p
   const options = { filter: "on-device", query: "", isCurrent: () => false };
 
   assert.deepEqual(pickerProviders(models), [
-    { provider: "custom", count: 1 },
-    { provider: "ollama", count: 1 },
+    { provider: "custom", count: 1, hasVerifiedChat: false },
+    { provider: "ollama", count: 1, hasVerifiedChat: false },
   ]);
   assert.deepEqual(buildPickerGroups(models, options).flatMap((g) => g.rows), [apple, mlx, downloaded]);
+  const all = buildPickerGroups(models, { ...options, filter: 'all' });
+  assert.deepEqual(all.find(g => g.title === 'Local').rows, [apple, mlx, downloaded]);
   assert.deepEqual(buildPickerGroups(models, { ...options, query: "configured" }).flatMap((g) => g.rows), [mlx]);
   assert.deepEqual(buildPickerGroups([apple], options).flatMap((g) => g.rows), [apple]);
   assert.deepEqual(buildPickerGroups([remote], options), []);
+});
+
+test('only confirmed chat readiness promotes a provider, even for mixed routes', () => {
+  const ready = { roleReadiness: { chat: { state: 'ready', evidence: 'probe' } } };
+  const models = [
+    row({ provider: 'gemini', catalogOnly: true, ...ready }),
+    row({ provider: 'mlx-serve', listed: true, roleReadiness: { chat: { state: 'unverified' } } }),
+    row({ provider: 'declared', roleReadiness: { chat: { state: 'ready', evidence: 'declared' } } }),
+    row({ provider: 'legacy', roleReadiness: { chat: { state: 'ready' } } }),
+    row({ provider: 'exact', ...ready, row: { role_readiness: { chat: { state: 'unverified', evidence: 'probe' } } } }),
+    row({ provider: 'openai', listed: true }),
+    row({ provider: 'openai', modelId: 'verified', ...ready }),
+  ];
+  assert.deepEqual(pickerProviders(models).filter(p => p.hasVerifiedChat), [
+    { provider: 'openai', count: 2, hasVerifiedChat: true },
+  ]);
+  const groups = buildPickerGroups(models, { query: '', filter: 'all', isCurrent: () => false });
+  assert.deepEqual(groups.map(g => g.title), ['Discover']);
+  assert.equal(groups[0].rows[0].modelId, 'verified');
 });
 
 test("chat role pickers offer exactly the composer picker's models and keep each route's provider", () => {
@@ -216,7 +232,7 @@ test("chat role pickers offer exactly the composer picker's models and keep each
     "chatgpt/gpt-6.2-astra", "chatgpt/gpt-6.2-mini", "claude/claude-opus-5-5",
     "lmstudio/qwen3-coder", "mlx//models/qwen-4bit", "openrouter/openai/gpt-6.2-astra",
   ]);
-  assert.deepEqual(choices.map((c) => c.group), ["Your models", "Downloaded models", "chatgpt", "claude", "openrouter", "lmstudio"]);
+  assert.deepEqual(choices.map((c) => c.group), ["Your models", "Local", "Discover", "Discover", "Discover", "Discover"]);
 
   // Readiness attaches only to the identical provider route, never to a same-named model elsewhere.
   const byRoute = new Map(choices.map((c) => [`${c.option.provider}/${c.option.modelId}`, c]));
@@ -254,16 +270,16 @@ test("favorites and recent models sort to the top and bypass provider collapse",
     recentKeys: [modelKey(recentRemote), modelKey(favLocal), modelKey(openrouter[2])],
   });
   assert.deepEqual(
-    groups.map((g) => ({ title: g.title, ids: g.rows.map(modelKey), hidden: g.hiddenCount })),
+    groups.map((g) => [g.title, g.rows.map(modelKey)]),
     [
-      { title: "Favorites", ids: ["mlx/qwen-fav", "openrouter/vendor/model-5"], hidden: 0 },
-      { title: "Recent", ids: ["chatgpt/gpt-recent", "openrouter/vendor/model-2"], hidden: 0 },
-      { title: "Your models", ids: ["anthropic/claude-main"], hidden: 0 },
-      { title: "Downloaded models", ids: ["mlx/qwen-other"], hidden: 0 },
-      { title: "chatgpt", ids: ["chatgpt/gpt-other"], hidden: 0 },
-      { title: "openrouter", ids: [], hidden: 14 },
+      ["Favorites", ["mlx/qwen-fav", "openrouter/vendor/model-5"]],
+      ["Recent", ["chatgpt/gpt-recent", "openrouter/vendor/model-2"]],
+      ["Your models", ["anthropic/claude-main"]],
+      ["Local", ["mlx/qwen-other"]],
+      ["Discover", ["chatgpt/gpt-other"]],
     ],
   );
+  assert.deepEqual(groups.at(-1).collapsed, [{ provider: 'openrouter', count: 14 }]);
 
   // Favorites filter shows only favorites (both grouped and newest sort).
   const favOnly = buildPickerGroups(models, { query: "", filter: "favorites", isCurrent });
@@ -343,7 +359,7 @@ test("models that need setup come last, except the current one and favorites", (
   ];
   const groups = buildPickerGroups(models, { query: "", filter: "all", isCurrent: (m) => m.modelId === "current" });
   assert.deepEqual(groups.map((g) => [g.title, g.rows.map((m) => m.modelId)]), [
-    ["Favorites", ["pinned"]], ["Your models", ["current"]], ["anthropic", ["works", "unverified"]], ["Needs setup", ["unset"]],
+    ["Favorites", ["pinned"]], ["Your models", ["current"]], ["Discover", ["works", "unverified"]], ["Needs setup", ["unset"]],
     ["Unavailable for chat", ["unsupported", "route"]],
   ]);
 });

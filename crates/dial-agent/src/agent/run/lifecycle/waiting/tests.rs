@@ -39,7 +39,7 @@ fn pending_cell(agent: &Agent<'_>, result: &str) -> (String, mpsc::Sender<()>) {
                 receive
                     .recv_timeout(Duration::from_secs(5))
                     .expect("test must release the cell");
-                result
+                crate::runtime::tool_output::ToolOutput::ok(result)
             }),
         }))
         .unwrap();

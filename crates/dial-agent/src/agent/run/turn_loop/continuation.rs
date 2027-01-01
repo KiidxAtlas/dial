@@ -71,6 +71,9 @@ impl Agent<'_> {
         // One turn state and engine for the whole user turn: repair and stop-hook rounds resume
         // it instead of judging effort, loading portable rules and learning failures again.
         let mut engine = crate::agent::run::engine::Engine::with_guards(self.guards_active());
+        engine.set_web_mode(crate::agent::behavior::research::WebMode::requested(
+            user_text,
+        ));
         if self.modes.launch.unattended {
             engine.set_evidence_stall_limit(self.config.efficiency.evidence_stall_rounds);
         }
@@ -130,6 +133,22 @@ impl Agent<'_> {
         run.result
     }
 
+    /// Preserve the empty-selection diagnostic, but skip execution if all selected
+    /// checks already have current passes.
+    fn automatic_check_batch(
+        &mut self,
+        turn: u64,
+        ui: &mut dyn Ui,
+    ) -> Option<Vec<crate::agent::verify::verification::FocusedCheck>> {
+        let mut checks = self.focused_checks(turn);
+        self.step_checks
+            .include_failed_checks(self.workspace.root(), &mut checks);
+        let had_checks = !checks.is_empty();
+        self.omit_current_passes(&mut checks, ui);
+        self.step_checks.record_checked();
+        (!had_checks || !checks.is_empty()).then_some(checks)
+    }
+
     fn verify_turn_candidate(
         &mut self,
         run: &mut TurnContinuation<'_>,
@@ -149,10 +168,9 @@ impl Agent<'_> {
             && !self.interrupt.load(Ordering::SeqCst)
             && (self.step_checks.mutations > 0 || self.step_checks.has_uncheckpointed_operations())
         {
-            let mut checks = self.focused_checks(turn);
-            self.step_checks
-                .include_failed_checks(self.workspace.root(), &mut checks);
-            self.step_checks.record_checked();
+            let Some(mut checks) = self.automatic_check_batch(turn, ui) else {
+                return;
+            };
             let mut check_run = self.run_checks(&checks, ui);
             // Zero selects a bounded default; hooks cannot reset the repair allowance.
             let mut stalled = false;
@@ -211,14 +229,17 @@ impl Agent<'_> {
                     run.result = Ok(repaired);
                     // Same confirmed diagnosis and no progress: another rerun would repeat it. The
                     // effect epoch and declared inputs are read before the rerun, so its probes do not count.
+                    self.refresh_check_inputs();
                     if self.step_checks.clean() {
                         check_run.actionable.clear();
                         check_run.failures.clear();
                     } else {
-                        checks = self.focused_checks(turn);
-                        self.step_checks
-                            .include_failed_checks(self.workspace.root(), &mut checks);
-                        self.step_checks.record_checked();
+                        let Some(next_checks) = self.automatic_check_batch(turn, ui) else {
+                            check_run.actionable.clear();
+                            check_run.failures.clear();
+                            break;
+                        };
+                        checks = next_checks;
                         let revision = self.step_checks.revision();
                         let inputs = self.check_input_snapshots(&checks);
                         // Do not rerun a known failure merely because the model changed a todo or

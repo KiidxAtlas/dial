@@ -391,18 +391,57 @@ fn replace_all_unchanged_fuzzy_matches_still_require_witnesses() {
         ),
     ] {
         let calls = std::cell::Cell::new(0);
-        let refuse = |_, _| {
+        let refuse = |_: &[(usize, usize)]| {
             calls.set(calls.get() + 1);
             Err(EditError::apply("no source witness"))
         };
         assert!(replace_text(current, old, new, true, ReplaceScope::All, None, &refuse).is_err());
         assert!(calls.get() > 0);
-        let result = replace_text(current, old, new, true, ReplaceScope::All, None, &|_, _| {
-            Ok(())
-        })
+        let result = replace_text(
+            current,
+            old,
+            new,
+            true,
+            ReplaceScope::All,
+            None,
+            &|_| Ok(()),
+        )
         .unwrap();
         assert!(matches!(result, ReplaceOutcome::NoChange), "{result:?}");
     }
+}
+
+#[test]
+fn replace_all_authorizes_every_literal_match_in_one_call() {
+    use super::super::edit_native::fuzzy::{ReplaceOutcome, ReplaceScope, replace_text};
+    let text = "x = 1\n".repeat(4096);
+    let calls = std::cell::RefCell::new(Vec::new());
+    let outcome = replace_text(&text, "x", "y", true, ReplaceScope::All, None, &|spans| {
+        calls.borrow_mut().push(spans.len());
+        Ok(())
+    });
+    assert!(matches!(outcome, Ok(ReplaceOutcome::Replaced(result)) if result.count == 4096));
+    assert_eq!(*calls.borrow(), [4096]);
+    let over = format!("{text}x");
+    assert!(replace_text(&over, "x", "y", true, ReplaceScope::All, None, &|_| Ok(())).is_err());
+}
+
+#[test]
+fn line_index_reports_the_lines_a_span_touches() {
+    let index = LineIndex::new("ab\ncd\n\né");
+    for (span, lines) in [
+        ((0, 2), (1, 1)),
+        ((0, 3), (1, 1)),
+        ((0, 4), (1, 2)),
+        ((3, 3), (2, 2)),
+        ((3, 7), (2, 3)),
+        ((7, 8), (4, 4)),
+        ((7, 9), (4, 4)),
+        ((50, 60), (4, 4)),
+    ] {
+        assert_eq!(index.lines(span.0, span.1), lines, "{span:?}");
+    }
+    assert_eq!(LineIndex::new("").lines(0, 0), (1, 1));
 }
 
 #[test]
@@ -808,4 +847,37 @@ fn replace_and_replace_all_auto_show_unseen_rows_for_current_snapshot_retry() {
         refused.text
     );
     assert!(!refused.text.contains("2:needle"), "{}", refused.text);
+}
+
+/// An exact replacement answers with its position; anything Dial adjusted is still shown.
+#[test]
+fn exact_replacements_do_not_repeat_the_text_to_the_model() {
+    let source = "fn a() {\n    one();\n    two();\n}\n";
+    for (old, new, echoed) in [
+        ("    one();\n    two();", "    three();\n    four();", false),
+        // Matched only after indentation recovery, so the saved text is not the text sent.
+        ("one();\ntwo();", "three();\nfour();", true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path()).unwrap();
+        let path = ws.root().join("a.txt");
+        std::fs::write(&path, source).unwrap();
+        ws.store().record_all(&path, source);
+        let output = edit_output(
+            &ws,
+            &json!({"path":"a.txt","old_string":old,"new_string":new}),
+        )
+        .unwrap();
+        assert!(!output.is_error, "{}", output.text);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, "fn a() {\n    three();\n    four();\n}\n");
+        let message = crate::tools::surface::outcome::message_for("edit", "call", &output);
+        let model = message["content"].as_str().unwrap();
+        assert!(output.text.contains("+    three();\n"), "{}", output.text);
+        assert_eq!(model.contains("three();"), echoed, "{model}");
+        assert!(model.contains("change preview (+2 -2 lines)"), "{model}");
+        assert!(model.contains("@@ -1,4 +1,4 @@"), "{model}");
+        assert!(model.contains(&format!("[a.txt#{}]", hashline::tag_of(&saved))));
+        assert_eq!(output.data.as_ref().unwrap()["line_counts"][0]["added"], 2);
+    }
 }

@@ -387,3 +387,39 @@ fn physical_input_state_interrupts_armed_foreground_and_bumps_activity() {
         CancelReason::EmergencyStop
     );
 }
+
+#[test]
+fn physical_input_state_applies_motion_deadzone_for_deltas_and_points() {
+    let source = CancellationSource::default();
+    let state = PhysicalInputState::new(EmergencyStop(Arc::downgrade(&source.0)));
+
+    // Relative delta mode (Linux X11): small jitter stays inside deadzone.
+    let delta_token = source.token();
+    state.arm_foreground(delta_token.generation);
+    for (dx, dy) in [(2, -1), (-2, 2), (4, 3), (-1, -1)] {
+        state.record_motion_delta(dx, dy);
+    }
+    delta_token
+        .check()
+        .expect("sub-deadzone relative jitter must not cancel foreground control");
+    state.record_motion_delta(MOTION_DEADZONE_PX, 0);
+    assert_eq!(
+        source.reason_for(delta_token.generation),
+        CancelReason::UserInput
+    );
+
+    // Absolute point mode (Windows): small jitter around anchor stays inside deadzone.
+    let point_token = source.token();
+    state.arm_foreground(point_token.generation);
+    for (x, y) in [(500, 300), (502, 301), (498, 299), (505, 304)] {
+        state.record_motion_point(x, y);
+    }
+    point_token
+        .check()
+        .expect("sub-deadzone pointer jitter must not cancel foreground control");
+    state.record_motion_point(500 + MOTION_DEADZONE_PX, 300);
+    assert_eq!(
+        source.reason_for(point_token.generation),
+        CancelReason::UserInput
+    );
+}

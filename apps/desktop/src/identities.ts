@@ -371,6 +371,7 @@ export const identityApi = {
     }),
   duplicate: (id: string) => invoke<IdentityFull>("identities_duplicate", { id }),
   export: (id: string) => invoke<boolean>("identities_export", { id }),
+  import: () => invoke<IdentityFull | null>("identities_import"),
   update: (id: string, patch: MetaPatch) => invoke<IdentityFull>("identities_update", { id, patch }),
   saveAction: (id: string, actionId: string | null, draft: IdentityActionDraft) =>
     invoke<IdentityAction>("identities_save_action", { id, actionId, draft }),
@@ -631,6 +632,12 @@ export async function createIdentity(
 export async function duplicateIdentity(id: string): Promise<IdentityFull> {
   const full = await identityApi.duplicate(id);
   await refreshIdentities();
+  return full;
+}
+
+export async function importIdentity(): Promise<IdentityFull | null> {
+  const full = await identityApi.import();
+  if (full) await refreshIdentities();
   return full;
 }
 

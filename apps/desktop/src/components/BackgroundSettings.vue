@@ -99,7 +99,7 @@ const PLACEMENTS = [
 
     <SRow v-if="background.path" label="Your image" :description="fileName(background.path)">
       <button class="btn btn-secondary" @click="chooseImage">Change…</button>
-      <button class="btn btn-secondary" @click="forgetImage">Remove</button>
+      <button class="btn btn-danger" @click="forgetImage">Remove</button>
     </SRow>
     <template v-if="background.id !== 'none'">
       <SRow label="Show behind"

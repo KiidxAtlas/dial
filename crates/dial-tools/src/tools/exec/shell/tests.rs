@@ -51,16 +51,16 @@ fn directory_delta_reports_disappearing_and_shrinking_sources() {
     let note = created_entries_note(&ws, before.as_ref(), dir.path(), true).unwrap();
     assert!(note.contains("main.db-wal disappeared"), "{note}");
     assert!(note.contains("input shrank"), "{note}");
+    assert!(note.len() <= 260, "oversized cleanup receipt: {note}");
     // Recovery must depend on the preservation notice and promise byte-exact recovery,
     // without prescribing a tool that might not be offered on this route.
     assert!(
-        note.contains("only if an input_evidence_changed notice names its artifact; follow that notice to restore exact bytes"),
+        note.contains(
+            "Restore exact input bytes only from artifacts named by input_evidence_changed"
+        ),
         "{note}"
     );
-    assert!(
-        note.contains("Otherwise the original bytes are gone"),
-        "{note}"
-    );
+    assert!(note.contains("Otherwise no Dial copy"), "{note}");
     assert!(!note.contains("inspect retained input artifacts"), "{note}");
 }
 
@@ -483,6 +483,34 @@ fn bash_names_entries_a_command_left_in_its_working_directory() {
 }
 
 #[test]
+fn directory_delta_omits_new_python_cache_directories_only() {
+    let (dir, ws) = workspace();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let before = directory_entries(root).unwrap();
+    let note = |detail| created_entries_note(&ws, Some(&before), root, detail);
+    fs::create_dir(root.join("__pycache__")).unwrap();
+    fs::write(root.join("__pycache__/main.cpython-312.pyc"), b"x").unwrap();
+    fs::create_dir(root.join("src/.pytest_cache")).unwrap();
+    assert_eq!(note(false), None);
+    assert_eq!(note(true), None);
+    fs::write(root.join("result.txt"), "ok").unwrap();
+    let mixed = note(false).unwrap();
+    assert!(
+        mixed.contains("result.txt") && !mixed.contains("cache"),
+        "{mixed}"
+    );
+    fs::write(root.join("src/__pycache__"), "regular file").unwrap();
+    std::os::unix::fs::symlink("result.txt", root.join(".mypy_cache")).unwrap();
+    let lookalikes = note(false).unwrap();
+    assert!(
+        lookalikes.contains("src/__pycache__") && lookalikes.contains(".mypy_cache"),
+        "{lookalikes}"
+    );
+    assert!(root.join("__pycache__/main.cpython-312.pyc").exists());
+}
+
+#[test]
 fn changed_files_are_named_with_size_and_a_quoted_preview() {
     let (dir, ws) = workspace();
     fs::write(dir.path().join("grown.csv"), "a\n").unwrap();
@@ -506,6 +534,7 @@ fn changed_files_are_named_with_size_and_a_quoted_preview() {
         assert!(note.contains(part), "{part} missing from {note}");
     }
     let quiet = created_entries_note(&ws, before.as_ref(), dir.path(), false).unwrap();
+    assert!(quiet.len() <= 80, "oversized creation receipt: {quiet}");
     assert!(
         quiet.contains("long.txt") && !quiet.contains("starts:") && !quiet.contains("grown.csv"),
         "{quiet}"
@@ -658,7 +687,7 @@ fn explicit_background_and_threshold_both_adopt_with_a_notice() {
     );
     let threshold = bash_tool_streaming_with_adopter(
         &ws,
-        &json!({"command": "sleep 5"}),
+        &json!({"command": format!("sleep 5 # {}", "script".repeat(1000))}),
         0,
         1,
         &|_: &[u8]| {},
@@ -671,6 +700,9 @@ fn explicit_background_and_threshold_both_adopt_with_a_notice() {
         "{}",
         threshold.text
     );
+    assert!(threshold.text.contains("[long command omitted]"));
+    assert!(!threshold.text.contains("scriptscript"));
+    assert!(explicit.text.contains("sleep 5"));
     assert_eq!(*adopted.lock(), 2);
 }
 
@@ -817,6 +849,63 @@ fn hard_cancel_outranks_every_adoption_trigger() {
     assert!(may_adopt(false, true));
     assert!(!may_adopt(false, false));
 }
+#[test]
+fn only_unjoined_detached_launches_are_redirected() {
+    use super::super::git_guard::unjoined_detach;
+    for command in [
+        "nohup server &",
+        "setsid server 2>&1 & echo $!",
+        "cat <<'EOF'\nsetup\nEOF\nnohup setsid python server.py >log 2>&1 </dev/null &\necho $!",
+    ] {
+        assert!(unjoined_detach(command, false), "{command}");
+    }
+    assert!(!unjoined_detach(
+        "setup; setsid nohup server >log 2>&1 </dev/null & echo $!",
+        true
+    ));
+    assert!(unjoined_detach("nohup server & setsid other &", true));
+    assert!(!unjoined_detach(
+        "nohup setsid python server.py >log 2>&1 </dev/null &",
+        true
+    ));
+    assert!(unjoined_detach("nohup echo setsid &", true));
+    for command in [
+        "nohup true && echo done",
+        "nohup server 2>&1",
+        "echo 'setsid app &'",
+        "cat <<EOF\nnohup app &\nEOF",
+        "nohup test & wait $!",
+        "setsid app & p=$!; kill $p",
+        "echo nohup &",
+    ] {
+        assert!(!unjoined_detach(command, false), "{command}");
+    }
+    let container_msg = unjoined_detach_refusal(true);
+    assert!(
+        container_msg.contains("setsid") && !container_msg.contains("without nohup, setsid"),
+        "{container_msg}"
+    );
+    let default_msg = unjoined_detach_refusal(false);
+    assert!(default_msg.contains("background:true"), "{default_msg}");
+}
+
+#[test]
+fn only_impossible_leading_delays_are_job_wait_candidates() {
+    for command in ["sleep 900; ls", "sleep 5m && tail log", "sleep 300s"] {
+        assert!(oversized_sleep(command, 300), "{command}");
+    }
+    for command in [
+        "sleep 1",
+        "sleep 300 & wait",
+        "sleep 300 | cat",
+        "echo sleep 300",
+        "sleep $time",
+        "sleep 3m",
+    ] {
+        assert!(!oversized_sleep(command, 300), "{command}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn preview_servers_are_redirected_before_spawn_but_finite_commands_still_run() {
@@ -1094,7 +1183,7 @@ fn serve_tcp<T: Send + 'static>(
     serve: impl FnOnce(std::net::TcpStream) -> T + Send + 'static,
 ) -> std::thread::JoinHandle<T> {
     std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
+        let stream = crate::tools::testkit::accept(&listener);
         serve(stream)
     })
 }
@@ -1257,6 +1346,9 @@ fn dev_udp_redirections_send_datagrams_and_exchange_replies() {
     for (name, backend) in network_redirect_backends() {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
+        socket
+            .set_read_timeout(Some(crate::tools::testkit::FIXTURE_DEADLINE))
+            .unwrap();
         let server = std::thread::spawn(move || {
             let mut buf = [0u8; 64];
             let (n, peer) = socket.recv_from(&mut buf).unwrap();
@@ -1743,6 +1835,58 @@ fn fully_inline_output_drops_the_redundant_artifact_link_but_keeps_it_structured
 }
 
 #[test]
+fn medium_source_dumps_stay_whole_on_bounded_inspections() {
+    let (_dir, ws, _artifacts) = with_artifacts(false);
+    for (command, bytes, code, whole) in [
+        ("cat one.rs two.rs", 23 * 1024, 0, true),
+        ("git diff", 24 * 1024, 0, true),
+        ("cat one.rs", 24 * 1024 + 1, 0, false),
+        (
+            "cat one.rs; cat optional.md 2>/dev/null",
+            23 * 1024,
+            1,
+            true,
+        ),
+        ("cat one.rs", 23 * 1024, 127, false),
+        ("cargo build", 23 * 1024, 0, false),
+    ] {
+        let raw = format!("{}\n", "x".repeat(bytes - 1));
+        let mut run = ForegroundRun::open(&ws).unwrap();
+        run.capture.push(raw.as_bytes());
+        run.spool
+            .as_mut()
+            .unwrap()
+            .write_all(raw.as_bytes())
+            .unwrap();
+        run.eof = true;
+        let out = run.finish(
+            Foreground {
+                command,
+                ..foreground_fixture(&ws)
+            },
+            BackendExit {
+                exit_code: Some(code),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out.execution.process.as_ref().unwrap().exit_code,
+            Some(code)
+        );
+        let integrity = out.execution.output.unwrap();
+        assert_eq!(
+            out.text.starts_with(&raw),
+            whole,
+            "{command} {bytes} {code}"
+        );
+        assert_eq!(integrity.presentation == Completeness::Complete, whole);
+        assert_eq!(integrity.retention, Completeness::Complete);
+        // Failures retain the artifact link even with a complete inline listing.
+        assert_eq!(out.text.contains("[complete output:"), !whole || code != 0);
+    }
+}
+
+#[test]
 fn system_inline_link_preserves_command_text_and_raw_failure_or_lossy_output() {
     let (_dir, ws, _artifacts) = with_artifacts(false);
     let ws = ws.with_shell_backend(ShellBackend::System);
@@ -1925,6 +2069,41 @@ fn output_focus_selects_lines_without_changing_live_stream_or_raw_evidence() {
             assert_eq!(live.into_inner().unwrap(), raw.as_bytes());
         }
     }
+}
+
+#[test]
+fn clipped_sections_preserve_diagnostic_and_ambiguous_views() {
+    let large = "a line of text\n".repeat(1500);
+    for listing in [
+        format!("=== one\n{large}=== two\nerror: broken\n=== three\n{large}"),
+        format!("=== one\n{large}=== two\n{large}"),
+        format!("=== one\n{large}=== two\n=== three\n{}", "💡".repeat(5000)),
+    ] {
+        let mut text = "original preview".to_string();
+        assert!(!preview_sections(&listing, text.len(), &mut text));
+        assert_eq!(text, "original preview");
+    }
+}
+
+#[test]
+fn clipped_sections_show_small_middle_files_and_retain_the_raw_output() {
+    let (dir, ws, _artifacts) = with_artifacts(false);
+    let ws = ws.with_shell_backend(ShellBackend::System);
+    let large = "     1\tlong input line 💡\n".repeat(500);
+    let raw = format!(
+        "=== first.rs\n{large}=== small.rs\n     1\tfn important() {{}}\n=== last.rs\n{large}END\n"
+    );
+    fs::write(dir.path().join("listing"), &raw).unwrap();
+    let out = bash(&ws, "cat listing");
+    assert!(out.text.contains("=== small.rs\n     1\tfn important() {}"));
+    assert!(out.text.starts_with("=== first.rs\n") && out.text.contains("=== last.rs\n"));
+    assert!(out.text.contains("END\n") && out.text.contains("omitted"));
+    assert!(out.text.len() <= BASH_HEAD + BASH_TAIL && !out.text.contains('\u{fffd}'));
+    let integrity = out.execution.output.unwrap();
+    assert_eq!(integrity.presentation, Completeness::Partial);
+    let uri = integrity.artifact.unwrap();
+    assert!(out.text.contains(&format!("[complete output: {uri}]")));
+    assert_eq!(read_full_output(&ws, Some(&uri)).unwrap(), raw);
 }
 
 #[test]
@@ -2984,6 +3163,34 @@ fn check_calls_suppress_advisory_bash_hints_but_preserve_blocks() {
 
 #[cfg(not(windows))]
 #[test]
+fn repeated_lookup_hints_in_hint_mode_escalate_to_block() {
+    use crate::config::tools::bash_interceptor::BashInterceptorConfig;
+    let (dir, base) = workspace();
+    fs::write(dir.path().join("notes.txt"), "alpha\nbeta\ngamma\n").unwrap();
+    let ws = base.without_sandbox().with_bash_interceptor(
+        BashInterceptorConfig::default(),
+        vec!["read".into(), "grep".into()],
+    );
+    for attempt in 1..=2 {
+        let out = bash_tool(&ws, &json!({"command": "grep -n alpha notes.txt"}), 15).unwrap();
+        assert!(!out.is_error, "attempt {attempt}: {}", out.text);
+        assert!(
+            out.text.contains("[hint]"),
+            "attempt {attempt}: {}",
+            out.text
+        );
+    }
+    let third = bash_tool(&ws, &json!({"command": "sed -n 1,2p notes.txt"}), 15).unwrap();
+    assert!(third.is_error, "expected escalation block: {}", third.text);
+    assert!(
+        third.text.contains("Blocked after repeated hints:"),
+        "{}",
+        third.text
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
 fn lookup_commands_end_with_working_replacement_calls() {
     use crate::config::tools::bash_interceptor::BashInterceptorConfig;
     let (dir, base) = workspace();
@@ -3011,17 +3218,53 @@ fn lookup_commands_end_with_working_replacement_calls() {
     );
     assert!(found.text.contains("fn two() {}"), "{}", found.text);
 
-    // A shell session may be in another directory, and a check stays free of advice.
-    for (key, value) in [("session", json!("s")), ("check", json!(true))] {
-        let mut args = json!({"command": "cat src/a.rs | cut -c1-80"});
-        args[key] = value;
-        let out = bash_tool(&ws, &args, 15).unwrap();
-        assert!(!out.text.contains("[hint]"), "{key}: {}", out.text);
-    }
+    // A shell session may be in another directory, so it keeps the general line without calls.
+    let command = "cat src/a.rs | cut -c1-80";
+    let out = bash_tool(&ws, &json!({"command": command, "session": "s"}), 15).unwrap();
+    let line = out.text.lines().last().unwrap();
+    assert!(line.starts_with("[hint] Use `read`"), "{}", out.text);
+    assert!(!line.contains("src/a.rs"), "{line}");
+    // A check stays free of advice.
+    let out = bash_tool(&ws, &json!({"command": command, "check": true}), 15).unwrap();
+    assert!(!out.text.contains("[hint]"), "{}", out.text);
 
     let command = "cat src/a.rs | head -20";
     let mut out = bash_tool(&ws, &json!({ "command": command }), 15).unwrap();
     assert!(out.text.contains("[hint] This lookup"), "{}", out.text);
     strip_advisory_hint(&ws, command, &mut out);
     assert!(!out.text.contains("[hint]"), "{}", out.text);
+}
+
+#[test]
+fn offered_shell_schema_omits_only_options_this_host_cannot_run() {
+    use crate::config::types::ShellConfig;
+    let offered = |shell: &ShellConfig| {
+        let mut schema = crate::tools::schemas(&["bash"], crate::tools::EditMode::Hashline)
+            .unwrap()
+            .remove(0);
+        hide_unavailable_parameters(&mut schema, shell);
+        schema["function"]["parameters"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|n| n == name);
+    let mut shell = ShellConfig::default();
+    let default = offered(&shell);
+    assert!(has(&default, "command") && has(&default, "pty"));
+    if cfg!(feature = "embedded-shell") {
+        assert!(has(&default, "session"));
+        assert!(!has(&default, "trace"), "trace needs the system backend");
+    }
+    shell.no_pty = true;
+    assert!(!has(&offered(&shell), "pty"));
+    #[cfg(unix)]
+    {
+        shell.backend = ShellBackend::System;
+        let system = offered(&shell);
+        assert!(!has(&system, "session"));
+        assert_eq!(has(&system, "trace"), cfg!(target_os = "linux"));
+    }
 }

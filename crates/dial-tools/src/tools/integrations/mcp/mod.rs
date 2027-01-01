@@ -638,6 +638,13 @@ pub fn start(config: &Config) -> Startup {
     }
 }
 
+/// A pass of its own that is still connecting, without the process-wide prefetch slot that
+/// parallel tests would race for.
+#[cfg(feature = "test-support")]
+pub(crate) fn start_connecting(config: &Config) -> Startup {
+    Startup::Connecting(Connecting::spawn(config).expect("spawn the connecting pass"))
+}
+
 /// The prefetch for exactly these servers. A prefetch for other servers is dropped, which cancels
 /// it and stops its servers.
 fn take_prefetch(config: &Config) -> Option<Arc<Connecting>> {

@@ -1,5 +1,41 @@
 # Agent loop and context maintenance
 
+## Response length and progress
+
+Dial asks for a short answer by default, with more detail on request or when accuracy requires it.
+Interactive updates are for requested milestones, material findings, decisions, blockers and delays,
+not routine tool calls. Desktop favors prose unless a visual is requested or clearer.
+Dial asks the model to use concise tool arguments, avoid reconsidering settled decisions without
+new evidence and reuse applicable checks on unchanged inputs. Required checks still apply.
+This guidance does not cap output or lower the selected reasoning effort.
+
+For successful hosted shell commands that print source or diffs, compact requests default to a 16 KiB preview when Dial retains the full result. An explicit `tool_preview_bytes` budget or shell output selection replaces that default. Noncompact requests can keep listings up to 24 KiB intact. Context and batch limits still apply.
+
+Failed checks with a missing Perl module or a trailing search that may have found no matches retain their exit status and earn no pass. Before selecting implicit checks, Dial settles pending verification and revalidates inputs so a current build need not run again. Explicit commands still execute.
+
+When a foreground check takes at least 30 seconds but earns no pass, the receipt reports its cost and recommends isolating the missing assertion. A fail-fast shell can capture a command's status with `rc=0; command || rc=$?`, compare it with `test "$rc" = 1`, then print a result. A direct `python3 -m package` probe in that form can verify a requested executable package directory even when that directory was also indexed as an input. Printing a result alone still proves nothing.
+
+### Working habits
+
+Dial's built-in prompt has a short fixed part (safety, trust, honest reporting and core working
+rules) and optional habits. Turn a habit on or off in **Settings → Model → Working habits**
+(**Advanced → Model tuning** in Desktop) or under `[habits]`. Restart Dial to apply a change; the provider's
+prompt cache is then rebuilt once.
+
+| Setting | Default | When on |
+| --- | --- | --- |
+| `regression_tests` | off | Add a regression test with each bug fix. When off, Dial still adds tests if you ask or the project keeps them |
+| `update_docs` | on | Update documentation affected by a change |
+| `comment_style` | on | Use clear names, comment only what is not obvious and fix stale comments. Also applies to workers that edit files |
+| `exhaustive_checks` | on | When asked for every case, list candidates systematically and check for omissions and extras |
+| `data_checks` | on | Compare computed values with their source and test near misses |
+| `progress_updates` | on | Report key findings, decisions, blockers and delays while working. Does not apply to unattended runs |
+| `cite_evidence` | on | Include file and line references in answers. When off, Dial still reports what it checked and anything that failed or is unverified |
+
+Custom system prompts, templates and the short local prompt (`assistance.local.simple`) do not use
+these settings. Habits are guidance to the model: they do not change approvals, the sandbox or
+verification gates.
+
 ## Automatic sleep prevention
 
 Dial automatically requests idle-system-sleep prevention while a foreground agent turn or
@@ -67,7 +103,11 @@ An identical retry does not add duplicate work. Record it before starting the ne
 not require planning for ordinary edits or settled questions.
 
 Replanning with `plan.create` and a nonempty `tasks` list replaces ordinary unfinished work while
-retaining completed records and ID-linked steps, subject to the usual recent-task retention.
+retaining completed records and ID-linked steps. A replan, or a plan that outgrows 50 steps, archives
+all but the three most recently listed closed steps and renumbers the rest. Closing, starting,
+dropping or blocking a step never renumbers the plan, so several updates sent together can cite the
+same numbers. Updates may name a step with `match`, a case-insensitive part of its text, instead of
+`index`; a missing or ambiguous match is refused and changes nothing.
 Supply only the new work; do not repeat retained steps. Use an explicitly empty `tasks` list to reset
 the entire plan only when the user asks to discard it.
 
@@ -249,6 +289,49 @@ controller-owned permission/interruption boundaries still decide whether continu
 Recovery notices refer to the original result rather than copying its output when a tool-call loop
 repeats. An unexecuted duplicate is not fresh evidence. A filtered command's exit status may hide
 upstream failures; inspect unfiltered output and upstream status before crediting a check.
+
+With efficiency enabled on routes that allow projection, a large, fully retained nonzero
+command result with no recorded changes can show its opening and the context around the first
+recognized diagnostic, followed by the rest of the failure and a link to the original.
+An ambiguous failure stays visible. Repeated read-only results can share the previous output
+even when elapsed time differs. These choices apply to new results, not the stored journal.
+
+The working prompt favors reusing supplied evidence and batching targeted lookups instead
+of surveying the environment. With efficiency and `compact_requests` enabled, an unqualified
+single local text read uses at most 12 KiB for its first page. Follow the continuation or ask
+for a range or explicit budget. Only displayed rows count as edit witnesses. Batches and
+explicit selections keep their usual limits.
+
+Compact unattended runs index multi-action groups by name for discovery. The built-in prompt
+asks for a representative check before scaling up, revisiting assumptions and output fields
+when evidence conflicts. Batch safe scratch cleanup with the change and check, preserving the
+check's status. A bounded unattended wait on a moved command skips routine check-ins, not
+failure or stall notices. A recognized background server launch is setup only; a separate
+foreground assertion must still expose its own failure.
+Simple preparation such as `sleep` or `cd` may precede a timeout-wrapped client. A trailing
+diagnostic can still mask an assertion: use `set -e` or explicitly propagate the client status.
+
+With `efficiency.small_case_guard`, the first compact unattended request can point to up to
+eight constraint lines and one possible uncertainty in the task, skipping fenced examples.
+These are suggestions for a small counterexample, not evidence of acceptance. With
+`efficiency.minimal_unattended`, Dial omits this line selection. The minimal built-in prompt
+asks for independent expectations, boundary cases and verification of each behavior, including
+when a model profile allows only Bash. An unrecognized output comparison still earns no
+credit; Dial distinguishes that evidence gap from a timed-out check. Verified shell
+source views and reads can cite overlapping rows while keeping new lines visible. `fresh:true`
+requests the full read again. New Python cache directories no longer trigger directory-change
+advice; Dial does not delete them.
+
+`efficiency.minimal_unattended = true` opts into shorter instructions and defers Eval on
+compact unattended runs with stable tool discovery. The initial core is read, edit, write,
+shell and tool discovery. Explicit tool loads, approvals and verification still apply.
+The default is off; attended sessions and lean-local or coding-core profiles keep their own offers.
+
+A simple foreground `command -v`, file predicate (`test -e/-d/-f/-x`) or single-file
+`grep`/`rg` probe returning 1 with complete, empty output and no recorded changes can report
+a negative result instead of general failure coaching and an exact-retry barrier. This does
+not prove absence or grant verification credit. Exit status and raw errors remain recorded.
+Explicit checks, pipelines, redirects and uncertain effects do not take this shortcut.
 
 Tool-loading receipts describe effective next-request availability, not just requested pins.
 Loading and unloading the same tool in one request is refused before mutation; removing a pin
@@ -439,7 +522,8 @@ is enough to finish. The statement earns no verification credit: `completion_evi
 records whether a check was observed. The built-in guidance asks the model to plan the
 confirmation up front, do it in the call that produces the result, and skip checks that can't
 change the answer. If the latest check failed and no later check passed, Dial asks once for a fix
-or a concrete blocker, then ends the turn `incomplete`.
+or a concrete blocker, then ends the turn `incomplete`. A later check that exited 0 but that Dial
+could not parse lifts this block without counting as a pass.
 For a missing runner, Dial checks the launch diagnostic against the command. A complete
 capture's own artifact link is not another diagnostic. Ambiguous or incomplete output does
 not establish a missing runner, and an unavailable runner never earns a passing receipt.
@@ -500,6 +584,26 @@ media and opaque replay are excluded. Preserved-thinking models and hermetic for
 admit no new pointers. A changed call, result or anchor invalidates its projection. If compaction
 removes the anchor, read witnesses and row deltas revert to full output; standalone exact-repeat
 pointers remain retrievable. Pressure pruning is a separate policy.
+
+Compact unattended runs list large loadable groups by name; discovery still supplies exact
+actions. Repeated failures can use shorter retry advice. Long, fully retained command failures
+can omit progress before the first diagnostic, keeping the start, nearby context, the diagnostic
+and everything after it, with an artifact link to the full result.
+
+When a foreground Python cell reports a truncating write attempt on a previously read file,
+Dial compares the file's end-of-cell digest with the later disk observation. A match is a hint,
+not proof of authorship. Unexpected changes still need inspection. A different digest follows
+the usual external-change path. This grants neither edit anchors nor verification credit.
+
+Native shell source views can reuse unchanged rows from visible reads and vice versa. Eval
+output can supply context when it shows an entire file matching a recorded read digest. Raw
+shell output is not trusted as source evidence. Use `fresh: true` to get numbered rows again.
+
+A bare `wait` after background probes in the same shell can settle the temporary jobs without
+triggering a service warning. A wait inside a subshell does not settle the parent's service.
+If a compound check ends with inspection and the aggregate failure is ambiguous, Dial retains
+the exit status and asks for isolated verification rather than treating it as a confirmed code
+failure or granting a pass.
 
 Ordinary coding tasks no longer carry unrelated `web_search`/`web_fetch` schemas. Explicit web
 research or URL intent routes the relevant tools locally before inference; missing matches remain
@@ -661,6 +765,14 @@ not a new verification gate. `find` and `verify` remain available on demand.
 
 The compact shell description for local and unattended runs tells the model to set
 `check:true` for tests and exit nonzero on mismatch. This does not change which checks count.
+Shell checks may print `head` or `tail` diagnostics in a failure branch that unconditionally
+exits nonzero. A masked comparison followed by cleanup still earns no pass.
+
+With verification and the small-case guard enabled, compact runs inspect a leading JSON
+report (up to 64 KiB) from a successful foreground shell call. When a false aggregate
+coincides with mixed boolean flags in a row, Dial reports the row number and flag counts.
+It also counts totals matching plain column sums with the same field suffix. These are
+observations, not proof of a missing term or a change to the check verdict.
 
 In an unattended run, the first successful `bash`, `eval`, `edit` or `write` result after which
 verification is owed carries a one-time `[Dial]` line saying that finishing is accepted only
@@ -813,8 +925,11 @@ causal edit. Reused results and passing a different check do not supply this lin
 the original failure.
 
 When `[verification].automatic_checks` is off and applicable checks are missing for current edits,
-the completion gate runs them through the same approval and freshness owner as `verify`. A
-passing current check adds no review request. An unresolved check receives at most the shared
+the completion gate runs them through the same approval and freshness owner as `verify`.
+Implicit completion batches skip checks that already passed at the current revision after
+refreshing declared inputs. Stale checks still run. Batches with pending background checks or
+revision-changing helpers keep the full selection. Explicit requests are unchanged.
+An unresolved check receives at most the shared
 completion nudge, then remains incomplete with its diagnostic, unless its failure is a disclosed
 gap (above). Read-only and already-verified
 work has no default completion self-review. Configured independent coach/advisor review remains
@@ -1050,7 +1165,8 @@ ordinary diagnostics; this coaching never grants filesystem, network or executio
 
 For repeated grep calls, Dial can replace identical rows at matching positions with a count and
 a pointer to the full result. Large additions do not cancel a delta that already saves 512 bytes.
-Changed file tags keep their fresh rows, and losing the original result restores the full page.
+Successive deltas reference a full result, never another delta. Changed file tags keep their fresh
+rows, and losing the original result restores the full page.
 
 Duplicate recovery withholds only the exact repeated call, including reads. Different ranges and files remain available, changed source identities clear the affected restriction, and new user steering resets the turn's recovery state. A withheld call is reported explicitly as unexecuted; its cached observation still contributes to the shared repetition bound rather than being misclassified as a new execution failure.
 
@@ -1998,11 +2114,21 @@ limits, reasoning budgets, approvals or verification requirements:
   Relevance is enforced for parent and child automatic codebase context even with efficiency disabled.
   Long prompts need several distinct matching terms unless they name a file explicitly; a single
   incidental path component is not sufficient to admit an entire subsystem.
-- Tool results are shown whole up to the per-model limit (48 KiB for large windows, about an eighth
-  of the window for small ones), with the complete output retained in artifacts.
+- Tool results are bounded by the per-model limit (48 KiB for large windows, about an eighth
+  of the window for small ones). With efficiency on, `efficiency.compact_requests = true` is on by
+  default and shows a 4 KiB preview of successful retained hosted shell output (still 16 KiB for
+  diffs and files), and less tool help inline; setting `compact_requests = false` restores the
+  8 KiB shell preview and longer inline help. It keeps the same arguments, validation
+  and recovery help. Unattended compact runs on hosted models start with `read`, `edit`, `write`,
+  `shell`, `eval` and `tools`; `search` and the rest load on demand. In compact mode a nonzero `tool_preview_bytes` replaces the automatic shell
+  cap; explicit shell output selections skip that cap. Model and batch limits still apply. A clipped
+  preview links to the retained artifact; failed or incomplete commands skip the automatic cap.
   Results of work-dependent tools (`bash`, `eval`, `verify`, `bg`, `task`, `browser`, web, SSH,
   database and similar) end with `[elapsed …]` wall time, and any other tool's result does once it
   takes 5 seconds or more, so the model can see what a call cost before planning the next one.
+  Compact unattended runs omit this note on successes under 5 seconds, without changing
+  timing records. Verified shell source views may cite unchanged, still-visible rows from
+  another call while printing new rows; the command still runs.
   `efficiency.tool_preview_bytes` can reduce successful inspection results further; errors, read/edit
   snapshots, explicit artifact retrieval and unretained output are never reduced.
   Settled background pipe output and completion notifications also use the shell output minimizer
@@ -2027,7 +2153,7 @@ limits, reasoning budgets, approvals or verification requirements:
   of at least 1,024 bytes at the same path with an artifact pointer in the model request. The
   latest body, receipts, failed writes, native replay and original session remain intact.
   This requires rewritable history and artifact storage.
-- Under context pressure, older large artifact-backed observations
+- Under context pressure, older large observations (artifact-backed or inline read-only)
   repeated successfully later can now be reduced in batches by default; failures, mutations,
   unrelated ranges and the protected recent suffix stay intact. Pressure begins no later than the
   effective automatic-compaction threshold, so this reduction can avoid an unnecessary summary.
@@ -2082,8 +2208,9 @@ limits, reasoning budgets, approvals or verification requirements:
 ```toml
 [efficiency]
 enabled = true
+compact_requests = true         # shorter requests and hosted shell previews (default)
 ambient_context_bytes = 8192    # per ambient source; 0 = unlimited
-tool_preview_bytes = 0          # unlimited successful-result previews
+tool_preview_bytes = 0          # no explicit successful-result preview limit
 lightweight_requests = 4         # 0 disables the lightweight contract
 cache_pressure_percent = 75     # 50..79; below the normal compaction threshold
 history_token_cap = 262144      # planning window for larger models; 0 = the model's full window

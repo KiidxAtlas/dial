@@ -18,7 +18,15 @@ pub(crate) const SYNTHETIC_EVENT_TAG: i64 = 0x7069_6465_736b;
 const SOURCE_USER_DATA: u32 = 42;
 const SOURCE_UNIX_PID: u32 = 41;
 const KEYBOARD_KEYCODE: u32 = 9;
+const MOUSE_DELTA_X: u32 = 4;
+const MOUSE_DELTA_Y: u32 = 5;
+const MOUSE_MOVED: u32 = 5;
 const KEY_DOWN: u32 = 10;
+/// Net pointer displacement (in points) required before `MouseMoved` interrupts
+/// foreground control, so 1–2 px trackpad jitter or desk vibration does not
+/// abort an active foreground action. Clicks, drags, scrolls, and keys still
+/// interrupt immediately.
+const MOTION_DEADZONE_PX: i64 = 24;
 type Ref = *mut c_void;
 type ConstRef = *const c_void;
 type Callback = unsafe extern "C" fn(Ref, u32, Ref, Ref) -> Ref;
@@ -67,15 +75,41 @@ unsafe extern "C" {
     fn CFRelease(object: ConstRef);
 }
 
+struct ForegroundGuard {
+    generation: u64,
+    motion_x: i64,
+    motion_y: i64,
+}
+
+impl ForegroundGuard {
+    const fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            motion_x: 0,
+            motion_y: 0,
+        }
+    }
+
+    fn record_motion(&mut self, dx: i64, dy: i64) -> bool {
+        self.motion_x = self.motion_x.saturating_add(dx);
+        self.motion_y = self.motion_y.saturating_add(dy);
+        let dist_sq = self
+            .motion_x
+            .saturating_mul(self.motion_x)
+            .saturating_add(self.motion_y.saturating_mul(self.motion_y));
+        dist_sq >= MOTION_DEADZONE_PX * MOTION_DEADZONE_PX
+    }
+}
+
 struct TapContext {
     stop: EmergencyStop,
     tap: AtomicPtr<c_void>,
-    foreground: Mutex<Option<u64>>,
+    foreground: Mutex<Option<ForegroundGuard>>,
 }
 
 // Movement, drag and wheel events supplement the button/keyboard events
 // already observed by the Escape tap. Subscribe only during foreground input.
-const MOTION: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 22) | (1 << 27);
+const MOTION: u64 = (1 << MOUSE_MOVED) | (1 << 6) | (1 << 7) | (1 << 22) | (1 << 27);
 
 impl TapContext {
     fn new(stop: EmergencyStop) -> Self {
@@ -86,8 +120,32 @@ impl TapContext {
         }
     }
 
-    fn input(&self, kind: u32, pid: i64, tag: i64, keycode: impl FnOnce() -> i64) {
+    fn input(
+        &self,
+        kind: u32,
+        pid: i64,
+        tag: i64,
+        keycode: impl FnOnce() -> i64,
+        delta: impl FnOnce() -> (i64, i64),
+    ) {
         if pid != 0 || tag == SYNTHETIC_EVENT_TAG {
+            return;
+        }
+        if kind == MOUSE_MOVED {
+            let (dx, dy) = delta();
+            let generation = {
+                let mut active = self.foreground.lock();
+                active
+                    .as_mut()
+                    .and_then(|guard| guard.record_motion(dx, dy).then_some(guard.generation))
+            };
+            if let Some(generation) = generation {
+                super::USER_ACTIVITY.fetch_add(1, Ordering::AcqRel);
+                if let Some(state) = self.stop.0.upgrade() {
+                    CancellationSource(state)
+                        .cancel_generation(Some(generation), CancelReason::UserInput);
+                }
+            }
             return;
         }
         super::USER_ACTIVITY.fetch_add(1, Ordering::AcqRel);
@@ -101,10 +159,11 @@ impl TapContext {
     fn interrupt(&self) {
         // Serialize disarming with cancellation, including on a durable grant.
         let active = self.foreground.lock();
-        if let Some(generation) = *active
+        if let Some(guard) = active.as_ref()
             && let Some(state) = self.stop.0.upgrade()
         {
-            CancellationSource(state).cancel_generation(Some(generation), CancelReason::UserInput);
+            CancellationSource(state)
+                .cancel_generation(Some(guard.generation), CancelReason::UserInput);
         }
     }
 }
@@ -135,10 +194,24 @@ unsafe extern "C" fn observe(_proxy: Ref, kind: u32, event: Ref, user: Ref) -> R
         };
         // Only the existing emergency Escape check needs a key code. Never
         // decode or retain keyboard content for takeover detection.
-        context.input(kind, pid, tag, || {
-            // SAFETY: borrowed key-down event, valid until callback return.
-            unsafe { CGEventGetIntegerValueField(event, KEYBOARD_KEYCODE) }
-        });
+        context.input(
+            kind,
+            pid,
+            tag,
+            || {
+                // SAFETY: borrowed key-down event, valid until callback return.
+                unsafe { CGEventGetIntegerValueField(event, KEYBOARD_KEYCODE) }
+            },
+            || {
+                // SAFETY: borrowed mouse-moved event, valid until callback return.
+                unsafe {
+                    (
+                        CGEventGetIntegerValueField(event, MOUSE_DELTA_X),
+                        CGEventGetIntegerValueField(event, MOUSE_DELTA_Y),
+                    )
+                }
+            },
+        );
     }
     event
 }
@@ -302,7 +375,7 @@ impl EscapeMonitor {
                 CFRelease(tap);
                 return Err(denied());
             }
-            *self.context.foreground.lock() = Some(token.generation);
+            *self.context.foreground.lock() = Some(ForegroundGuard::new(token.generation));
             CFRunLoopAddSource(self.run_loop as ConstRef, source, kCFRunLoopDefaultMode);
             CFRunLoopWakeUp(self.run_loop as ConstRef);
             Ok(Foreground {

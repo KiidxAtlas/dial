@@ -1,4 +1,4 @@
-// Settings › Overview › Back up and move: export the saved Dial settings to a file without any
+// Settings › Import & export: export the saved Dial settings to a file without any
 // credential, and import such a file after showing what would change. Pure, so the view stays thin.
 
 import type { Setting, SettingScope } from "./types";

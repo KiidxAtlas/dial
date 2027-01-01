@@ -871,6 +871,9 @@ export const files = {
   /** Open a project image in the system's default viewer (Preview on a Mac). */
   openTranscriptImage: (workspaceRoot: string, path: string) =>
     invoke<void>("open_transcript_image", { workspaceRoot, path }).catch((error) => showToast(String(error))),
+  /** Open an absolute local file or folder (including outside the project) in its default app. */
+  openExternalFile: (path: string, line?: number) =>
+    invoke<void>("open_external_file", { path, line }).catch((error) => showToast(String(error))),
   /** Show the file in the system file manager (Finder, Explorer). */
   reveal: (path: string) => revealItemInDir(path).catch((error) => showToast(`Could not show the file: ${error}`)),
   /** Ask for files with the system dialog; empty when cancelled. */
@@ -1316,19 +1319,23 @@ export type AgentBrowserEvent =
 
 export interface ProviderAccount { provider: string; name: string; signed_in: boolean }
 export type { KeyProvider } from './providerKeys';
+export type { SearchKey } from './webSearch';
 export type ProviderEvent =
   | { event: "auth_url"; provider: string; url: string; instructions: string | null }
   | { event: "auth_progress"; provider: string; message: string }
   | { event: "auth_prompt"; provider: string; prompt_id: string; message: string; placeholder?: string; allow_empty: boolean; secret: boolean }
   | { event: "failed"; message: string };
+export type SetupToolsEvent = { event: "extension_progress"; phase: string } | { event: "failed"; message: string };
 export type EndpointMethod = "get_settings" | "set_setting" | "reset_setting" | "list_models";
 const setupCall = <T>(id: number, method: string, params = {}) => invoke<T>("provider_setup_call", { id, method, params });
 export const providerApi = {
   /** `workspaceRoot` null: no project is open, so sign-in runs in the home folder. */
   open: (workspaceRoot: string | null, handler: (event: ProviderEvent) => void) =>
     invoke<number>("provider_setup_open", { workspaceRoot, output: new Channel<ProviderEvent>(handler) }),
-  /** `endpoint_keys`: custom endpoints that take a saved key; engines before 0.3.18 omit it. */
-  list: (id: number) => setupCall<{ providers: ProviderAccount[]; key_providers?: KeyProvider[]; endpoint_keys?: KeyProvider[] }>(id, "auth_providers"),
+  /** `endpoint_keys`: custom endpoints that take a saved key; engines before 0.3.18 omit it.
+   *  `search_keys` and `search_order`: web search services and the order Automatic tries them;
+   *  older engines omit both. */
+  list: (id: number) => setupCall<{ providers: ProviderAccount[]; key_providers?: KeyProvider[]; endpoint_keys?: KeyProvider[]; search_keys?: import('./webSearch').SearchKey[]; search_order?: string[] }>(id, "auth_providers"),
   login: (id: number, provider: string) => setupCall(id, "login", { provider }),
   /** Sign in to a remote MCP server; its events carry the provider `mcp:<server>`. */
   mcpLogin: (id: number, server: string) => setupCall<{ server: string; message: string }>(id, "mcp_login", { server }),
@@ -1338,6 +1345,10 @@ export const providerApi = {
   removeKey: (id: number, provider: string) => setupCall(id, "remove_api_key", { provider, confirm: true }),
   /** Without a project: read, change or test the user's own endpoints. Older engines refuse. */
   endpoint: <T>(id: number, method: EndpointMethod, params: Record<string, unknown>) => setupCall<T>(id, method, params),
+  /** Connectors, skills and the default model without a project; use `toolsCall` in `setupTools.ts`. */
+  openTools: (handler: (event: SetupToolsEvent) => void) =>
+    invoke<number>("provider_setup_open", { workspaceRoot: null, tools: true, output: new Channel<SetupToolsEvent>(handler) }),
+  tools: <T>(id: number, method: string, params: Record<string, unknown>) => setupCall<T>(id, method, params),
   close: (id: number) => invoke<void>("provider_setup_close", { id }),
 };
 
@@ -1392,4 +1403,17 @@ export const updatesApi = {
   updateEngine: (report: (line: string) => void) => withProgress<string>("engine_update", {}, report),
   /** Install and select a separate signed release; existing connections stay intact. */
   installEngine: (report: (line: string) => void) => withProgress<string>("engine_install", {}, report),
+};
+
+export interface FeedbackSubmission {
+  campaign: string;
+  sentiment?: string;
+  focusAreas: string[];
+  improve: string;
+  workingWell?: string;
+  contact?: string;
+}
+
+export const feedbackApi = {
+  submit: (submission: FeedbackSubmission) => invoke<void>("submit_feedback", { submission }),
 };

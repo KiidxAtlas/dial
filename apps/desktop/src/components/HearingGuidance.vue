@@ -21,9 +21,9 @@ function draft(example: string) {
 <template>
   <section class="hearing" aria-label="Hearing">
     <strong>Hearing</strong>
-    <p v-if="route">{{ route.main ? 'Chat model' : 'Hearing role' }} · {{ route.model }} · {{ route.local == null ? 'Location unknown' : route.local ? 'Local device or network' : 'Remote' }}</p>
+    <p v-if="route">{{ route.main ? 'Chat model' : 'Listen role' }} · {{ route.model }} · {{ route.local == null ? 'Location unknown' : route.local ? 'Local device or network' : 'Remote' }}</p>
     <p v-else-if="route === null">This chat can’t hear clips. Assign an audio model to Hearing in Roles.</p>
-    <p v-else>Audio destination unknown. Check the chat model and Hearing role before sharing.</p>
+    <p v-else>Audio destination unknown. Check the chat model and Listen role before sharing.</p>
     <p>Sound lookups require confirmation. Clips go off-device for remote models or network servers. Chat can receive transcripts and descriptions. Sending an attachment shares the audio or transcript separately.</p>
     <template v-if="examples.length">
       <strong>Add to draft</strong>

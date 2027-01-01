@@ -243,6 +243,156 @@ fn provider_admin_lists_and_cancels_without_creating_a_chat() {
     assert!(client.shutdown(WAIT).unwrap().success());
 }
 
+/// The setup process starts in the home folder, so what that folder holds must neither appear as
+/// the user's own nor be changed.
+#[test]
+fn provider_admin_sets_up_connectors_skills_and_the_default_model_for_every_project() {
+    let env = Env::new();
+    let here = env.project.path();
+    let layout = dial::config::paths::Layout::with_user_dir(here, env.home.path().into()).unwrap();
+    let skill = |dir: std::path::PathBuf, name: &str| {
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("---\nname: {name}\ndescription: Fixture skill\n---\nDo it.\n");
+        std::fs::write(dir.join("SKILL.md"), text).unwrap();
+    };
+    skill(here.join(".dial/skills/trap-dial"), "trap-dial");
+    skill(here.join(".cursor/skills/trap-cursor"), "trap-cursor");
+    let source = tempfile::tempdir().unwrap();
+    skill(source.path().join("wanted"), "wanted");
+    let server = "program = 'never-run'\n";
+    std::fs::write(
+        env.home.path().join("config.toml"),
+        format!("[mcp.mine]\n{server}"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&layout.state_dir).unwrap();
+    let project_config = layout.state_dir.join("config.toml");
+    let trap = format!("model = 'ollama/trap'\n[mcp.trap]\n{server}");
+    std::fs::write(&project_config, &trap).unwrap();
+
+    let launch = Launch::new(env!("CARGO_BIN_EXE_dial"))
+        .arg("--provider-admin")
+        .env("DIAL_HOME", env.home.path())
+        .env("DIAL_SUBSCRIPTION_AUTH_HOME", env.home.path())
+        .current_dir(here);
+    let mut client = Client::connect(&launch, WAIT).unwrap();
+    // Changes may send progress events before their reply.
+    let mut call = |method: &str, params: Value| client.call(method, params, WAIT);
+
+    let listed = call("list_extensions", json!({})).unwrap();
+    assert!(!listed.to_string().contains("trap"), "{listed}");
+    let rows = listed["mcp"].as_array().unwrap().clone();
+    let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(row("mine")["origin"], "installed");
+    assert_eq!(row("filesystem")["needs_project"], true);
+    assert_eq!(row("git")["needs_project"], true);
+    assert_eq!(row("github").get("needs_project"), None);
+
+    for (method, params) in [
+        // These save one folder's path, and there is no project folder to save.
+        (
+            "extension_action",
+            json!({"intent":{"op":"install_curated_mcp","id":"filesystem"},"confirm":true}),
+        ),
+        (
+            "extension_action",
+            json!({"intent":{"op":"install_mcp","id":" git "},"confirm":true}),
+        ),
+        (
+            "extension_action",
+            json!({"intent":{"op":"toggle_mcp","id":"mine","enable":true},"scope":"project"}),
+        ),
+        (
+            "extension_action",
+            json!({"intent":{"op":"remove_mcp","id":"mine"}}),
+        ),
+        (
+            "skill_action",
+            json!({"action":"import","path":source.path(),"scope":"project","confirm":true}),
+        ),
+        (
+            "set_setting",
+            json!({"key":"model","value":"ollama/x","scope":"project"}),
+        ),
+        ("set_setting", json!({"key":"mcp","value":{}})),
+        (
+            "set_setting",
+            json!({"key":"mcp.mine.program","value":"other"}),
+        ),
+        ("get_settings", json!({"key":"mcp.mine"})),
+        ("set_settings", json!({"values":{"model":"x"}})),
+        (
+            "set_settings",
+            json!({"values":{"model":"x","provider":"y","permissions":{}}}),
+        ),
+        (
+            "set_settings",
+            json!({"values":{"model":"x","provider":"y"},"scope":"project"}),
+        ),
+    ] {
+        let error = call(method, params.clone()).unwrap_err();
+        assert_eq!(code(error), "invalid_params", "{method} {params}");
+    }
+
+    let added = json!({"key":"mcp.added","value":{"url":"https://mcp.example.invalid"}});
+    assert_eq!(call("set_setting", added).unwrap()["scope"], "global");
+    for (intent, saved) in [
+        (json!({"op":"toggle_mcp","id":"mine","enable":false}), true),
+        (json!({"op":"remove_mcp","id":"added"}), true),
+    ] {
+        let reply = call("extension_action", json!({"intent":intent,"confirm":true})).unwrap();
+        assert_eq!(reply["ok"], saved, "{reply}");
+        assert_eq!(reply["saved_scope"], "global");
+    }
+    let listed = call("list_extensions", json!({})).unwrap();
+    let rows = listed["mcp"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r["id"] == "mine" && r["state"] == "disabled")
+    );
+    assert!(!rows.iter().any(|r| r["id"] == "added"));
+
+    call(
+        "skill_action",
+        json!({"action":"import","path":source.path(),"confirm":true}),
+    )
+    .unwrap();
+    let off = call(
+        "skill_action",
+        json!({"action":"disable","name":"wanted","confirm":true}),
+    )
+    .unwrap();
+    assert!(
+        off["text"].as_str().unwrap().contains("wanted [off;"),
+        "{off}"
+    );
+    let skills = call("list_skills", json!({})).unwrap();
+    assert!(!skills.to_string().contains("trap"), "{skills}");
+    assert!(env.home.path().join("skills/wanted/SKILL.md").exists());
+
+    let chosen = json!({"values":{"provider":"ollama","model":"chosen"},"scope":"global"});
+    call("set_settings", chosen).unwrap();
+    for (key, value) in [("provider", "ollama"), ("model", "chosen")] {
+        let saved = call("get_settings", json!({"key":key})).unwrap();
+        assert_eq!(saved["value"], value);
+        assert_eq!(saved["scope"], "global");
+    }
+
+    assert!(client.shutdown(WAIT).unwrap().success());
+    assert_eq!(std::fs::read_to_string(&project_config).unwrap(), trap);
+    let kept = std::fs::read_dir(here.join(".dial/skills"))
+        .unwrap()
+        .count();
+    assert_eq!(kept, 1);
+    let projects = std::fs::read_dir(env.home.path().join("projects")).unwrap();
+    assert_eq!(projects.count(), 1, "the temporary folder left saved state");
+    assert!(!layout.sessions_dir().exists());
+
+    let client = Client::connect(&launch.arg("--dir").arg(here), WAIT).unwrap();
+    assert!(!client.supports("list_extensions") && !client.supports("skill_action"));
+    assert!(client.shutdown(WAIT).unwrap().success());
+}
+
 #[test]
 fn interactive_draft_review_requires_opt_in_and_correlated_presented_consent() {
     const DRAFT: &str = "## Objective\nAnswer concisely and distinguish evidence from guesses.";
@@ -403,7 +553,7 @@ fn collab_turn_recovers_project_decisions_after_restarting() {
     assert!(messages.iter().any(|message| {
         message["content"]
             .to_string()
-            .contains("Collab partner: you are Collab")
+            .contains("Collab partner: you are the user's cofounder")
     }));
     drop(requests);
     assert!(client.shutdown(WAIT).unwrap().success());

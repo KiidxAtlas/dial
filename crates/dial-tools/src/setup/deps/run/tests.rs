@@ -7,7 +7,7 @@ fn standalone_https_download_returns_handshake_error_without_app_startup() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("https://{}/archive", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        let mut stream = crate::tools::testkit::accept(&listener);
         let mut header = [0; 1];
         stream.read_exact(&mut header).unwrap();
         assert_eq!(header, [0x16], "expected a TLS handshake record");
@@ -33,7 +33,7 @@ fn small_archive_progress_uses_response_size_only_when_known() {
         let url = format!("http://{}/archive", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = crate::tools::testkit::accept(&listener);
             for line in BufReader::new(&stream).lines() {
                 if line.unwrap().is_empty() {
                     break;

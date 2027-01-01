@@ -11,7 +11,7 @@ const INSPECTOR_EMPTY = {
   activity: /No tool calls yet.*listed here/,
   workers: /Connect to a live chat to see its workers/,
   peers: /Connect to a live chat to see other chats/,
-  browser: /Enter an address or search above/,
+  browser: /Enter an address, search with .+, or draft a web search/,
 };
 
 test(`${browserName}: Empty — every inspector pane in a new project explains itself: what will appear, or what it needs`, async t => {

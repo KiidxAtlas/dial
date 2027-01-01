@@ -96,6 +96,7 @@ impl Agent<'_> {
         output: &ToolOutput,
         limit: impl FnOnce(usize) -> usize,
         ui: &mut dyn Ui,
+        engine: &mut crate::agent::run::engine::Engine,
     ) -> Option<String> {
         use crate::agent::run::settlement;
         let (command, base) = settlement::printing_command(&self.workspace, call)?;
@@ -105,9 +106,13 @@ impl Agent<'_> {
         }
         let printed = settlement::printed_text(&self.workspace, output)?;
         let notes = settlement::notes_after_exit(output);
-        let status = "[exit code: 0; shown as a native read]\n";
+        let status = if self.compact_task() {
+            "[exit code: 0; native read]\n"
+        } else {
+            "[exit code: 0; shown as a native read]\n"
+        };
         let budget = limit(printed.len()).checked_sub(status.len() + notes.len())?;
-        let view = tools::code::diagnostics::printed_sources(
+        let (mut view, sections) = tools::code::diagnostics::printed_source_sections(
             &self.workspace,
             &base,
             command,
@@ -121,6 +126,17 @@ impl Agent<'_> {
                 )
             },
         )?;
+        let visible = self.visible_read_ids();
+        for section in sections.into_iter().rev() {
+            let text = &view[section.clone()];
+            if let Some(mut pointer) = engine.printed_section(call, text, |id| visible.contains(id))
+            {
+                if text.ends_with('\n') {
+                    pointer.push('\n');
+                }
+                view.replace_range(section, &pointer);
+            }
+        }
         let gap = if view.ends_with('\n') { "" } else { "\n" };
         Some(format!("{view}{gap}{status}{notes}"))
     }
@@ -140,6 +156,7 @@ impl Agent<'_> {
         let ui = &mut *context.ui;
         let SettledCall {
             call,
+            result_kind,
             mut output,
             image,
             tool_seconds,
@@ -159,15 +176,31 @@ impl Agent<'_> {
             json!({"name":call.name,"output":truncate(&output.text, 4096)}),
         )?;
         let preview_limit = |tool: &str, failed, retained| {
-            crate::agent::workflow::efficiency::local_preview_limit(
+            use crate::agent::workflow::efficiency::{
+                PreviewRoute, local_preview_limit, prints_source,
+            };
+            let route = if self.hermetic {
+                PreviewRoute::Hermetic
+            } else if self.local_profile_active() {
+                PreviewRoute::Local
+            } else if call.arguments["command"]
+                .as_str()
+                .is_some_and(prints_source)
+            {
+                PreviewRoute::HostedSource(call.arguments.get("output"))
+            } else {
+                PreviewRoute::Hosted(call.arguments.get("output"))
+            };
+            local_preview_limit(
                 &self.config.efficiency,
                 self.context_window(),
                 tool,
                 failed,
                 retained,
-                self.local_profile_active() && !self.hermetic,
+                route,
             )
         };
+        let mut native_sections = false;
         let mut shown = crate::agent::run::settlement::Presentation::new(
             &self.workspace,
             call,
@@ -188,7 +221,10 @@ impl Agent<'_> {
                     // The shell preview cap would clip most batches; these are reads.
                     let limit =
                         |size| preview_limit("read", false, true).min(budget.cap(size, pending));
-                    self.printed_source_view(call, output, limit, &mut *ui)
+                    let view =
+                        self.printed_source_view(call, output, limit, &mut *ui, context.engine);
+                    native_sections = view.is_some();
+                    view
                 }
             },
         );
@@ -230,13 +266,19 @@ impl Agent<'_> {
         if let Some(note) = repro_advice {
             body.push_str(note);
         }
-        if let Some(note) = elapsed_note(&call.name, tool_seconds) {
+        let compact_success =
+            self.compact_task() && status == tools::ToolStatus::Ok && !output.is_error;
+        if let Some(note) = elapsed_note(&call.name, tool_seconds, compact_success) {
             body.push_str(&note);
         }
         budget.spend(shown.body.len());
         self.efficiency_metrics
             .result(call, shown.artifact.as_deref(), &output.text, &shown.body);
         let mut message = shown.message(call, &output, !is_duplicate, image);
+        message["dial_evidence"]["result_kind"] = json!(result_kind);
+        if native_sections {
+            message["dial_evidence"]["native_sections"] = json!(true);
+        }
         if let Some(class) = crate::telemetry::error_class(&call.name, status, &output) {
             message["dial_evidence"]["error_class"] = json!(class);
         }
@@ -376,11 +418,12 @@ impl Agent<'_> {
             std::mem::take(&mut self.callback_question_results),
             limit,
         );
-        if !self.hermetic
-            && let Some(images) = crate::agent::run::settlement::attached_images(
+        if !self.hermetic {
+            crate::agent::run::settlement::attach_images(
                 &self.workspace,
                 call,
                 &output,
+                &mut message,
                 |path| {
                     (call.name == "read")
                         .then(|| {
@@ -389,9 +432,7 @@ impl Agent<'_> {
                         .flatten()
                 },
                 |text| ui.notice(text),
-            )
-        {
-            message["dial_images"] = images;
+            );
         }
         if !self.hermetic && !output.is_error && status == tools::ToolStatus::Ok {
             self.step_checks
@@ -413,8 +454,16 @@ impl Agent<'_> {
                 ui.image(reference);
             }
         }
-        if !self.hermetic && !self.local_profile_active() && !output.is_error {
-            crate::agent::run::settlement::label_files(&self.workspace, call, &mut message);
+        let handles = !self.local_profile_active();
+        if !self.hermetic && !output.is_error {
+            crate::agent::run::settlement::label_files(
+                &self.workspace,
+                call,
+                &mut message,
+                handles,
+            );
+        }
+        if !self.hermetic && handles && !output.is_error {
             // Journal the registry only when it grew; an unchanged snapshot would still
             // append a state entry after every tool result.
             let snapshot = serde_json::to_value(self.workspace.file_handle_snapshot())?;
@@ -436,8 +485,8 @@ impl Agent<'_> {
     }
 }
 
-/// Tools whose duration depends on the requested work. Their results always state elapsed time so
-/// the model can calibrate the cost of its next call; any other tool states it once it is slow.
+/// Tools whose duration depends on the requested work. Report their time even for quick
+/// calls, except for successes in compact unattended runs. Always report slow calls.
 const TIMED_TOOLS: &[&str] = &[
     "bash",
     "eval",
@@ -462,11 +511,11 @@ const SLOW_TOOL_SECS: f64 = 5.0;
 
 /// Model-facing wall time of one call. Zero marks a result shared with an earlier batch member,
 /// which already carries the time. `guard::without_elapsed` removes it to compare results.
-fn elapsed_note(name: &str, seconds: f64) -> Option<String> {
+fn elapsed_note(name: &str, seconds: f64, compact_success: bool) -> Option<String> {
     if !seconds.is_finite() || seconds <= 0.0 {
         return None;
     }
-    if seconds < SLOW_TOOL_SECS && !TIMED_TOOLS.contains(&name) {
+    if seconds < SLOW_TOOL_SECS && (compact_success || !TIMED_TOOLS.contains(&name)) {
         return None;
     }
     Some(format!("\n[elapsed {}]", format_elapsed(seconds)))

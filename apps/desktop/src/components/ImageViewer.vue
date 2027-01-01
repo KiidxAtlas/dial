@@ -27,7 +27,7 @@ watch(
     actualSize.value = false;
     if (!viewed || !('path' in viewed)) return;
     try {
-      const loaded = viewed.asset
+      const loaded = viewed.asset || viewed.external
         ? await files.readImage(viewed.absolute)
         : await files.readTranscriptImage(viewed.root!, viewed.path);
       if (viewedImage.value === viewed) loadedImage.value = loaded;
@@ -46,6 +46,7 @@ function open() {
   const v = file.value;
   if (!v) return;
   if (v.asset) void typeApi.openAsset(v.absolute);
+  else if (v.external) void files.openExternalFile(v.absolute);
   else if (v.root) void files.openTranscriptImage(v.root, v.path);
 }
 function reveal() {

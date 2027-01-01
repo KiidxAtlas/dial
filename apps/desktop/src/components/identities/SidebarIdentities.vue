@@ -12,6 +12,7 @@ import {
   identitiesForProject,
   identityApi,
   identityResources,
+  importIdentity,
   openIdentityEditor,
   refreshIdentities,
   refreshIdentityPreferences,
@@ -37,6 +38,20 @@ async function scopeToProject(item: IdentitySummary, root: string) {
 }
 
 const locking = ref(false);
+const importingZip = ref(false);
+
+async function importFromZip() {
+  if (importingZip.value) return;
+  importingZip.value = true;
+  try {
+    const imported = await importIdentity();
+    if (imported) showToast(`Imported ${imported.def.name}`);
+  } catch (error) {
+    showToast(`Could not import Identity: ${error}`);
+  } finally {
+    importingZip.value = false;
+  }
+}
 /** Until preferences load, `agentLocked` is only the client default, so don't state it. */
 const lockUnknown = computed(() => !identities.preferencesLoaded && !identities.preferencesError);
 const lockLabel = computed(() => identities.preferencesError ? 'Retry lock'
@@ -142,6 +157,16 @@ function menu(event: MouseEvent, item: IdentitySummary) {
       >
         <Icon class="lock-icon" name="shield" :size="12" />
         <span class="lock-label">{{ lockLabel }}</span>
+      </button>
+      <button
+        type="button"
+        class="add"
+        title="Import Identity…"
+        aria-label="Import Identity"
+        :disabled="importingZip"
+        @click="importFromZip"
+      >
+        <Icon name="upload" :size="13" />
       </button>
       <button class="add" title="New Identity" aria-label="New Identity" @click="startNaming()">
         <Icon name="plus" :size="13" />

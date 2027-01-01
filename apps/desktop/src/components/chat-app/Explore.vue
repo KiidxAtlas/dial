@@ -195,7 +195,7 @@ function step(by: number) {
 }
 .hotspot:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: 0 0 0 2px var(--accent); }
 .hotspot.on { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent); animation: none; }
-.hotspot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.hotspot:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 3px; }
 @keyframes beckon { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent); } }
 .detail { min-height: 64px; padding: var(--space-md) var(--space-lg) var(--space-md-lg); }
 h4 { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(--space-xs-sm); font-size: 1em; font-weight: 600; }

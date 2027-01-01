@@ -1408,8 +1408,7 @@ fn outline(image: &mut RgbImage, (left, top, right, bottom): Region) {
 fn empty_message() -> String {
     let status = buffer().status();
     if !status.recording {
-        "Screen replay is off. The user can turn it on in Settings → Overview (replay.enabled)."
-            .into()
+        "Screen replay is off. The user can turn it on in Settings (replay.enabled).".into()
     } else if let Some(error) = status.error {
         format!("Screen replay has no frames yet: {error}")
     } else {
@@ -1686,7 +1685,7 @@ fn sound_view(
     let until = (at + SOUND_SIDE).min(now);
     let tracks = tracks_between(buffer(), from, until);
     if tracks.is_empty() {
-        return Err("Replay audio is off. The user can turn on system audio or microphone capture for screen replay in Settings → Overview.".into());
+        return Err("Replay audio is off. The user can turn on system audio or microphone capture for screen replay in Settings (replay.audio, replay.microphone).".into());
     }
     let external = std::env::var_os("DIAL_REPLAY_SOUND_CLASSIFIER").filter(|p| !p.is_empty());
     type Classify<'a> =

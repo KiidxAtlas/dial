@@ -1,0 +1,1397 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dial Research Canvas — Interactive Preview</title>
+  <style>
+    :root, :root[data-theme="dark"] {
+      --bg: #141618;
+      --sidebar: #0f1113;
+      --surface: #1b1e21;
+      --raised: #22262a;
+      --hover: rgb(255 255 255 / 6%);
+      --active: rgb(255 255 255 / 10%);
+      --border: rgb(255 255 255 / 8%);
+      --border-strong: rgb(255 255 255 / 16%);
+      --focus-border: rgb(255 255 255 / 45%);
+      --text: #ececec;
+      --text-muted: #b8bcc0;
+      --text-faint: #8e949a;
+      --text-strong: #ffffff;
+      --accent: #e3b341;
+      --accent-soft: rgb(227 179 65 / 14%);
+      --accent-line: rgb(227 179 65 / 62%);
+      --success: #6cbf86;
+      --success-soft: rgb(108 191 134 / 13%);
+      --warning: #dcae5a;
+      --warning-soft: rgb(220 174 90 / 13%);
+      --danger: #ea8a7e;
+      --danger-soft: rgb(234 138 126 / 13%);
+      --info: #8ea9da;
+      --info-soft: rgb(142 169 218 / 13%);
+      --edge-idle: rgb(255 255 255 / 13%);
+      --edge-hi: #e3b341;
+      --grid-dot: rgb(255 255 255 / 6%);
+      --shadow-pop: 0 20px 56px rgb(0 0 0 / 48%), 0 0 0 1px rgb(255 255 255 / 8%);
+      color-scheme: dark;
+    }
+
+    :root[data-theme="light"] {
+      --bg: #f6f6f4;
+      --sidebar: #ededea;
+      --surface: #fcfcfb;
+      --raised: #ffffff;
+      --hover: rgb(22 22 22 / 5%);
+      --active: rgb(22 22 22 / 9%);
+      --border: rgb(22 22 22 / 9%);
+      --border-strong: rgb(22 22 22 / 18%);
+      --focus-border: rgb(22 22 22 / 50%);
+      --text: #161616;
+      --text-muted: #4a4a4a;
+      --text-faint: #676767;
+      --text-strong: #000000;
+      --accent: #9a6a00;
+      --accent-soft: rgb(154 106 0 / 11%);
+      --accent-line: rgb(154 106 0 / 55%);
+      --success: #1f693e;
+      --success-soft: rgb(31 105 62 / 10%);
+      --warning: #80570e;
+      --warning-soft: rgb(128 87 14 / 10%);
+      --danger: #a3352c;
+      --danger-soft: rgb(163 53 44 / 10%);
+      --info: #3152a0;
+      --info-soft: rgb(49 82 160 / 10%);
+      --edge-idle: rgb(22 22 22 / 15%);
+      --edge-hi: #9a6a00;
+      --grid-dot: rgb(22 22 22 / 7%);
+      --shadow-pop: 0 18px 44px rgb(20 22 26 / 12%), 0 0 0 1px rgb(22 22 22 / 8%);
+      color-scheme: light;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      cursor: pointer;
+    }
+    button:focus-visible {
+      outline: 2px solid var(--focus-border);
+      outline-offset: 2px;
+    }
+
+    .shell {
+      display: grid;
+      grid-template-rows: auto auto 1fr auto;
+      height: 100%;
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex: 0 0 auto;
+    }
+    .pulse-dot.idle { background: var(--success); }
+    .pulse-dot.live {
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); opacity: 1; }
+      50% { box-shadow: 0 0 0 6px transparent; opacity: 0.7; }
+    }
+    .title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-strong);
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--active);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .badge.ok { background: var(--success-soft); color: var(--success); }
+    .badge.warn { background: var(--warning-soft); color: var(--warning); }
+    .badge.bad { background: var(--danger-soft); color: var(--danger); }
+    .badge.info { background: var(--info-soft); color: var(--info); }
+    .badge.accent { background: var(--accent-soft); color: var(--accent); }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover { background: var(--raised); border-color: var(--focus-border); }
+    .btn:disabled { opacity: 0.42; cursor: default; }
+    .btn-primary {
+      background: var(--text);
+      color: var(--bg);
+      border-color: transparent;
+    }
+    .btn-primary:hover { opacity: 0.9; background: var(--text); }
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--text-muted);
+    }
+    .btn-ghost:hover { background: var(--hover); color: var(--text); }
+    .btn-sm { height: 24px; padding: 0 8px; font-size: 11.5px; }
+
+    .segmented {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+    .segmented button {
+      height: 22px;
+      padding: 0 9px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+    .segmented button.on {
+      background: var(--raised);
+      color: var(--text-strong);
+      box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
+    }
+
+    /* Status strip */
+    .strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 16px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+    }
+    .stats {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .stat strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .filters {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      height: 22px;
+      padding: 0 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      background: transparent;
+      transition: all 120ms ease;
+    }
+    .chip:hover { background: var(--hover); color: var(--text); }
+    .chip.on {
+      background: var(--active);
+      border-color: var(--border-strong);
+      color: var(--text-strong);
+    }
+
+    /* Main workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: 1fr 330px;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .workspace.no-inspector { grid-template-columns: 1fr; }
+
+    /* Canvas viewport */
+    .canvas-wrap {
+      position: relative;
+      overflow: hidden;
+      background-color: var(--bg);
+      background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+      background-size: 20px 20px;
+      cursor: grab;
+      user-select: none;
+    }
+    .canvas-wrap.dragging { cursor: grabbing; }
+
+    .col-headers {
+      position: absolute;
+      top: 10px;
+      left: 0;
+      right: 0;
+      display: flex;
+      pointer-events: none;
+      z-index: 3;
+      padding-left: 24px;
+    }
+    .col-pill {
+      position: absolute;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-faint);
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      backdrop-filter: blur(6px);
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      letter-spacing: 0.01em;
+    }
+
+    .stage {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+
+    svg.edges {
+      position: absolute;
+      top: 0;
+      left: 0;
+      overflow: visible;
+      pointer-events: none;
+    }
+    path.edge {
+      fill: none;
+      stroke: var(--edge-idle);
+      stroke-width: 1.5;
+      transition: stroke 180ms ease, opacity 180ms ease, stroke-width 180ms ease;
+    }
+    path.edge.conflict {
+      stroke: var(--danger);
+      stroke-dasharray: 5 4;
+      opacity: 0.65;
+    }
+    path.edge.active-frontier {
+      stroke: var(--accent);
+      stroke-dasharray: 6 5;
+      animation: dashFlow 0.9s linear infinite;
+    }
+    @keyframes dashFlow {
+      from { stroke-dashoffset: 22; }
+      to { stroke-dashoffset: 0; }
+    }
+    path.edge.highlight {
+      stroke: var(--edge-hi);
+      stroke-width: 2.2;
+      opacity: 1;
+    }
+    path.edge.highlight.conflict {
+      stroke: var(--danger);
+      stroke-width: 2.2;
+      opacity: 1;
+    }
+    path.edge.dim { opacity: 0.14; }
+
+    /* Nodes */
+    .node {
+      position: absolute;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      padding: 11px 13px;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 150ms ease, background 150ms ease, opacity 180ms ease, transform 240ms cubic-bezier(.2,.8,.2,1), box-shadow 150ms ease;
+      animation: nodeIn 280ms cubic-bezier(.2,.8,.2,1) both;
+      user-select: none;
+    }
+    @keyframes nodeIn {
+      from { opacity: 0; transform: translate(-8px, 4px) scale(0.97); }
+      to { opacity: 1; transform: translate(0, 0) scale(1); }
+    }
+    .node:hover {
+      background: var(--raised);
+      border-color: var(--focus-border);
+    }
+    .node.selected {
+      background: var(--raised);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent-soft), 0 8px 24px rgb(0 0 0 / 24%);
+    }
+    .node.in-chain {
+      border-color: var(--accent-line);
+      background: var(--raised);
+    }
+    .node.dim { opacity: 0.24; }
+    .node.is-live {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .node-root {
+      width: 224px;
+      background: var(--raised);
+      border-color: var(--border-strong);
+      padding: 14px 15px;
+    }
+    .node-topic {
+      width: 196px;
+    }
+    .node-source {
+      width: 240px;
+      padding: 10px 12px;
+    }
+    .node-finding {
+      width: 248px;
+      padding: 11px 13px;
+    }
+
+    .node-kicker {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10.5px;
+      color: var(--text-faint);
+      margin-bottom: 5px;
+    }
+    .node-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-strong);
+      line-height: 1.35;
+    }
+    .node-root .node-title { font-size: 14px; line-height: 1.38; }
+    .node-sub {
+      margin-top: 5px;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.4;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .node-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 8px;
+    }
+    .collapse-btn {
+      position: absolute;
+      right: -10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--raised);
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+      font-size: 11px;
+      display: grid;
+      place-items: center;
+      z-index: 4;
+    }
+    .collapse-btn:hover { color: var(--text-strong); border-color: var(--focus-border); }
+
+    /* Zoom hud */
+    .canvas-hud {
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-pop);
+      z-index: 5;
+    }
+    .canvas-hud .btn { height: 24px; padding: 0 7px; border: 0; background: transparent; }
+    .canvas-hud .btn:hover { background: var(--hover); }
+    .zoom-readout { font-size: 11px; color: var(--text-faint); min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
+
+    .live-banner {
+      position: absolute;
+      bottom: 14px;
+      right: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      font-size: 11.5px;
+      color: var(--text);
+      max-width: 460px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-shadow: var(--shadow-pop);
+      z-index: 5;
+    }
+    .live-banner span.muted { color: var(--text-muted); }
+
+    /* Outline view */
+    .outline-wrap {
+      overflow-y: auto;
+      padding: 20px 24px 64px;
+      height: 100%;
+    }
+    .outline-card {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .outline-q {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text-strong);
+      margin: 0 0 16px;
+    }
+    .outline-branch {
+      border-left: 2px solid var(--border-strong);
+      padding-left: 14px;
+      margin: 0 0 20px;
+    }
+    .outline-branch-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      width: 100%;
+      text-align: left;
+      padding: 4px 6px;
+      border-radius: 6px;
+    }
+    .outline-branch-head:hover { background: var(--hover); }
+    .outline-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding: 9px 12px;
+      margin: 6px 0;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .outline-item:hover, .outline-item.selected {
+      background: var(--raised);
+      border-color: var(--accent-line);
+    }
+
+    /* Inspector drawer */
+    .inspector {
+      border-left: 1px solid var(--border);
+      background: var(--sidebar);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .insp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      background: var(--sidebar);
+      z-index: 2;
+    }
+    .insp-body { padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+    .insp-title { font-size: 14px; font-weight: 600; color: var(--text-strong); line-height: 1.38; margin: 0; }
+    .insp-label { font-size: 11px; font-weight: 600; color: var(--text-faint); margin-bottom: 5px; }
+    .quote {
+      border-left: 2px solid var(--accent);
+      background: var(--surface);
+      padding: 9px 11px;
+      border-radius: 0 7px 7px 0;
+      font-size: 12px;
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .quote.conflict { border-left-color: var(--danger); }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: 76px 1fr;
+      gap: 5px 8px;
+      font-size: 11.5px;
+    }
+    .meta-grid dt { color: var(--text-faint); }
+    .meta-grid dd { margin: 0; color: var(--text-muted); word-break: break-word; }
+    .link-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      text-align: left;
+    }
+    .link-row:hover { border-color: var(--focus-border); background: var(--raised); }
+    .insp-actions { display: flex; flex-direction: column; gap: 6px; }
+    .insp-actions .btn { justify-content: flex-start; height: 31px; }
+
+    /* Bottom timeline scrubber */
+    .timeline-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 16px;
+      background: var(--sidebar);
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+    .timeline-track {
+      flex: 1;
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .step-pip {
+      flex: 1;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--active);
+      transition: background 180ms ease;
+      cursor: pointer;
+    }
+    .step-pip.done { background: var(--text-faint); }
+    .step-pip.current { background: var(--accent); }
+    .step-label { min-width: 190px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+
+    .toast {
+      position: fixed;
+      top: 58px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 12px;
+      border-radius: 7px;
+      background: var(--raised);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-pop);
+      font-size: 12px;
+      color: var(--text-strong);
+      z-index: 50;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+    }
+    .toast.show { opacity: 1; }
+
+    @media (max-width: 820px) {
+      .workspace { grid-template-columns: 1fr; }
+      .inspector {
+        position: absolute;
+        inset: auto 0 0 0;
+        height: 52%;
+        border-left: 0;
+        border-top: 1px solid var(--border-strong);
+        box-shadow: var(--shadow-pop);
+        z-index: 10;
+      }
+      .step-label { min-width: 110px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="pulse-dot live" id="statusDot"></span>
+        <span class="title">Dial Research Canvas</span>
+        <span class="badge accent" id="phaseBadge">Investigating</span>
+        <span class="badge">Preview concept</span>
+      </div>
+      <div class="controls">
+        <div class="segmented" role="group" aria-label="View mode">
+          <button id="viewMap" class="on" aria-pressed="true">Map</button>
+          <button id="viewOutline" aria-pressed="false">Outline</button>
+        </div>
+        <button class="btn" id="themeBtn" title="Toggle light or dark theme">Light</button>
+        <button class="btn" id="resetBtn">Reset</button>
+        <button class="btn" id="stepBtn">Step</button>
+        <button class="btn btn-primary" id="playBtn">Play live</button>
+      </div>
+    </header>
+
+    <div class="strip">
+      <div class="stats" id="statsBar"></div>
+      <div class="filters" role="group" aria-label="Filter sources">
+        <button class="chip on" data-filter="all">All</button>
+        <button class="chip" data-filter="cited">Cited</button>
+        <button class="chip" data-filter="conflict">Conflicts</button>
+        <button class="chip" data-filter="exa">Exa</button>
+      </div>
+    </div>
+
+    <div class="workspace" id="workspace">
+      <main class="canvas-wrap" id="canvasWrap" aria-label="Research node graph">
+        <div class="col-headers" id="colHeaders">
+          <span class="col-pill" style="left: 44px;">Question</span>
+          <span class="col-pill" style="left: 332px;">Topics</span>
+          <span class="col-pill" style="left: 592px;">Sources</span>
+          <span class="col-pill" style="left: 896px;">Findings &amp; checks</span>
+        </div>
+        <div class="stage" id="stage">
+          <svg class="edges" id="edges"></svg>
+          <div id="nodes"></div>
+        </div>
+        <div class="canvas-hud" aria-label="Canvas zoom controls">
+          <button class="btn" id="zoomOut" title="Zoom out">−</button>
+          <span class="zoom-readout" id="zoomReadout">100%</span>
+          <button class="btn" id="zoomIn" title="Zoom in">+</button>
+          <button class="btn" id="fitBtn" title="Fit map to view">Fit</button>
+        </div>
+        <div class="live-banner" id="liveBanner">
+          <span class="pulse-dot live"></span>
+          <span id="liveText">Starting investigation…</span>
+        </div>
+      </main>
+
+      <div class="outline-wrap" id="outlineWrap" hidden></div>
+
+      <aside class="inspector" id="inspector" aria-label="Selected node details">
+        <div class="insp-head">
+          <span style="font-size:12px;font-weight:600;color:var(--text-strong);" id="inspKind">Inspector</span>
+          <button class="btn btn-ghost btn-sm" id="inspClose" title="Clear selection">Close</button>
+        </div>
+        <div class="insp-body" id="inspBody"></div>
+      </aside>
+    </div>
+
+    <footer class="timeline-bar">
+      <span id="stepCount" style="font-variant-numeric:tabular-nums;">Step 1 / 7</span>
+      <div class="timeline-track" id="timelineTrack"></div>
+      <span class="step-label" id="stepLabel">Decomposing question</span>
+    </footer>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const STEPS = [
+      { label: 'Decomposing question into topics', live: 'Splitting the question into 4 focused research directions…' },
+      { label: 'Searching official specifications', live: 'Searching Exa: "SQLite WAL concurrency guarantees checkpointing"' },
+      { label: 'Reading primary documentation', live: 'Extracted passages from sqlite.org/wal.html and isolation.html' },
+      { label: 'Checking failure modes & conflicts', live: 'Conflict spotted: blog recommends WAL on NFS, SQLite docs forbid it' },
+      { label: 'Exploring Rust implementations', live: 'Found rusqlite 0.32.1 pragma patterns & busy_timeout examples' },
+      { label: 'Synthesizing cited findings', live: 'Linking 4 answer claims back to exact source passages…' },
+      { label: 'Verified with local checks', live: 'Local benchmark complete · 1 conflict flagged for deployment review' },
+    ];
+
+    const BASE_NODES = [
+      // Root
+      { id: 'q1', kind: 'root', step: 1, title: 'Should we migrate Dial storage to SQLite WAL?',
+        sub: 'Evaluating concurrency, safety on shared disks, and rusqlite 0.32.1 migration cost.',
+        tags: [{ text: 'rusqlite 0.32.1', cls: 'info' }, { text: 'sqlite 3.46.1' }],
+        detail: 'Root investigation question scoped to this workspace. Research runs in parallel branches and wires each claim directly to supporting or conflicting evidence.' },
+
+      // Topics (Layer 1)
+      { id: 't-spec', kind: 'topic', step: 1, parent: 'q1', title: 'Specifications',
+        sub: 'Official SQLite guarantees & limits', query: 'SQLite WAL mode concurrency snapshot isolation',
+        tags: [{ text: 'Primary', cls: 'ok' }] },
+      { id: 't-limit', kind: 'topic', step: 1, parent: 'q1', title: 'Limitations & risks',
+        sub: 'Network filesystems, checkpoints', query: 'SQLite WAL NFS corruption shared storage checkpoint',
+        tags: [{ text: 'Conflict', cls: 'bad' }] },
+      { id: 't-impl', kind: 'topic', step: 1, parent: 'q1', title: 'Rust examples',
+        sub: 'rusqlite pragmas & busy_timeout', query: 'rusqlite PRAGMA journal_mode WAL synchronous NORMAL',
+        tags: [{ text: 'Exa', cls: 'info' }] },
+      { id: 't-bench', kind: 'topic', step: 1, parent: 'q1', title: 'Local checks',
+        sub: 'Repository code & benchmarks', query: 'dial-storage connection init & write latency',
+        tags: [{ text: 'Project', cls: 'accent' }] },
+
+      // Sources (Layer 2)
+      { id: 's-wal', kind: 'source', step: 2, parent: 't-spec', host: 'sqlite.org',
+        title: 'Write-Ahead Logging', provider: 'Exa', cited: true, primary: true,
+        url: 'https://www.sqlite.org/wal.html', locked: 'sqlite 3.46.1',
+        snippet: 'WAL provides more concurrency as readers do not block writers and a writer does not block readers. Reading and writing can proceed concurrently.',
+        sub: 'Readers do not block writers; writers still serialize.' },
+      { id: 's-iso', kind: 'source', step: 3, parent: 't-spec', host: 'sqlite.org',
+        title: 'Isolation in SQLite', provider: 'Exa', cited: true, primary: true,
+        url: 'https://www.sqlite.org/isolation.html', locked: 'sqlite 3.46.1',
+        snippet: 'Each read transaction in WAL mode sees a consistent snapshot of the database as it existed when the transaction started.',
+        sub: 'Snapshot isolation across concurrent readers.' },
+      { id: 's-blog', kind: 'source', step: 4, parent: 't-limit', host: 'example-ops.dev',
+        title: 'Enable WAL Everywhere', provider: 'Exa', cited: true, conflict: true,
+        url: 'https://example-ops.dev/sqlite-wal-defaults', locked: 'unversioned',
+        snippet: 'Always turn on WAL mode for every SQLite deployment, including containerized mounts and shared volumes.',
+        sub: 'Contradicts upstream SQLite network FS guidance.' },
+      { id: 's-nfs', kind: 'source', step: 4, parent: 't-limit', host: 'sqlite.org',
+        title: 'WAL §2 — Network Filesystems', provider: 'Exa', cited: true, primary: true, conflict: true,
+        url: 'https://www.sqlite.org/wal.html#noshm', locked: 'sqlite 3.46.1',
+        snippet: 'WAL does not work over a network filesystem because it requires shared memory (-shm) coherence across all participating processes.',
+        sub: 'Requires local host filesystem with shared memory.' },
+      { id: 's-rusqlite', kind: 'source', step: 5, parent: 't-impl', host: 'docs.rs',
+        title: 'rusqlite::Connection pragmas', provider: 'Exa', cited: true, cached: true,
+        url: 'https://docs.rs/rusqlite/0.32.1/', locked: 'rusqlite 0.32.1',
+        snippet: 'Set journal_mode=WAL once at init, paired with synchronous=NORMAL and busy_timeout=5000ms to avoid transient SQLITE_BUSY errors.',
+        sub: 'Pair WAL with busy_timeout & synchronous=NORMAL.' },
+      { id: 's-pragma', kind: 'source', step: 5, parent: 't-impl', host: 'github.com/rusqlite',
+        title: 'Issue #1422: busy handler', provider: 'Exa', cited: false,
+        url: 'https://github.com/rusqlite/rusqlite/issues/1422', locked: 'rusqlite 0.32.1',
+        snippet: 'WAL write serialization still returns SQLITE_BUSY when two writers race without a configured busy timeout.',
+        sub: 'Avoids spurious lock errors during bursts.' },
+      { id: 's-local-conn', kind: 'source', step: 7, parent: 't-bench', host: 'dial-storage',
+        title: 'src/connection.rs', provider: 'Local', cited: true, primary: true,
+        url: 'file://crates/dial-storage/src/connection.rs', locked: 'HEAD',
+        snippet: 'Opens SQLite in default rollback journal mode with a 1500ms busy timeout; database file lives under per-user local app data.',
+        sub: 'Local disk confirmed; easy single-file change.' },
+
+      // Findings & checks (Layer 3)
+      { id: 'f-conc', kind: 'finding', step: 6, parents: ['s-wal', 's-iso'], status: 'ok',
+        title: 'Concurrent reads won’t block writes',
+        sub: 'Snapshot reads unblock UI queries while agents write session state.',
+        verdict: 'Supported',
+        detail: 'Both official SQLite documents confirm readers and a single writer proceed concurrently without blocking each other.' },
+      { id: 'f-nfs', kind: 'finding', step: 6, parents: ['s-blog', 's-nfs'], conflictFrom: ['s-blog'], status: 'bad',
+        title: 'Never enable WAL on shared network volumes',
+        sub: 'Blog advice conflicts with sqlite.org §2 shared-memory requirement.',
+        verdict: 'Conflict resolved',
+        detail: 'Upstream SQLite documentation explicitly supersedes the deployment blog. Local storage is safe; add a guard if users override DB path.' },
+      { id: 'f-pragma', kind: 'finding', step: 6, parents: ['s-rusqlite'], status: 'ok',
+        title: 'Pair WAL with busy_timeout=5000ms',
+        sub: 'Writers still serialize, so raise timeout and keep synchronous=NORMAL.',
+        verdict: 'Recommended',
+        detail: 'Matches rusqlite 0.32.1 docs and prevents transient SQLITE_BUSY under concurrent turn appends.' },
+      { id: 'f-check', kind: 'finding', step: 7, parents: ['s-local-conn', 'f-conc'], status: 'ok',
+        title: 'Local check: p99 read latency −41%',
+        sub: 'Simulated check receipt · dial-storage tests passed (local disk).',
+        verdict: 'Passed',
+        detail: 'Local storage path is single-host. Proposed patch is narrow: 6 lines in dial-storage connection init + regression test.' },
+    ];
+
+    let nodes = structuredClone(BASE_NODES);
+    let currentStep = 7;
+    let selectedId = 'f-nfs';
+    let filter = 'all';
+    let viewMode = 'map';
+    let collapsed = new Set();
+    let playing = false;
+    let playTimer = null;
+    let scale = 1, panX = 16, panY = 24;
+    let extraCount = 0;
+
+    const $ = id => document.getElementById(id);
+    const toast = (msg) => {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+    };
+
+    function visibleNodes() {
+      const hiddenParents = new Set();
+      return nodes.filter(n => {
+        if (n.step > currentStep) return false;
+        if (n.kind === 'source') {
+          if (collapsed.has(n.parent)) { hiddenParents.add(n.parent); return false; }
+          if (filter === 'cited' && !n.cited) return false;
+          if (filter === 'conflict' && !n.conflict) return false;
+          if (filter === 'exa' && n.provider !== 'Exa') return false;
+        }
+        return true;
+      });
+    }
+
+    function computeLayout(vis) {
+      const pos = new Map();
+      const X = { root: 32, topic: 296, source: 540, finding: 828 };
+      const topicYGap = 28;
+      const sourceH = 122, sourceGap = 16;
+      const topicNodes = vis.filter(n => n.kind === 'topic');
+
+      let cursorY = 56;
+      const topicCenters = new Map();
+
+      for (const t of topicNodes) {
+        const kids = vis.filter(n => n.kind === 'source' && n.parent === t.id);
+        const startY = cursorY;
+        if (kids.length === 0) {
+          pos.set(t.id, { x: X.topic, y: startY, w: 196, h: 92 });
+          topicCenters.set(t.id, startY + 46);
+          cursorY += 92 + topicYGap;
+        } else {
+          let sy = startY;
+          for (const s of kids) {
+            pos.set(s.id, { x: X.source, y: sy, w: 240, h: sourceH });
+            sy += sourceH + sourceGap;
+          }
+          const blockH = sy - sourceGap - startY;
+          const ty = startY + Math.max(0, (blockH - 92) / 2);
+          pos.set(t.id, { x: X.topic, y: ty, w: 196, h: 92 });
+          topicCenters.set(t.id, ty + 46);
+          cursorY = sy - sourceGap + topicYGap + 6;
+        }
+      }
+
+      const root = vis.find(n => n.kind === 'root');
+      if (root) {
+        const midY = topicNodes.length ? (56 + (cursorY - topicYGap - 56)) / 2 - 72 : 180;
+        pos.set(root.id, { x: X.root, y: Math.max(56, midY), w: 224, h: 144 });
+      }
+
+      const findings = vis.filter(n => n.kind === 'finding');
+      let fy = 68;
+      for (const f of findings) {
+        const parentBoxes = (f.parents || []).map(pid => pos.get(pid)).filter(Boolean);
+        const targetY = parentBoxes.length
+          ? parentBoxes.reduce((a, b) => a + b.y + b.h / 2, 0) / parentBoxes.length - 54
+          : fy;
+        const y = Math.max(fy, targetY);
+        pos.set(f.id, { x: X.finding, y, w: 248, h: 108 });
+        fy = y + 108 + 20;
+      }
+
+      const maxX = Math.max(...[...pos.values()].map(b => b.x + b.w), 1100) + 48;
+      const maxY = Math.max(...[...pos.values()].map(b => b.y + b.h), 520) + 72;
+      return { pos, maxX, maxY };
+    }
+
+    function computeEdges(vis) {
+      const ids = new Set(vis.map(n => n.id));
+      const edges = [];
+      for (const n of vis) {
+        if (n.parent && ids.has(n.parent)) {
+          edges.push({ from: n.parent, to: n.id, conflict: !!n.conflict && n.kind === 'source' && n.host === 'example-ops.dev' });
+        }
+        if (n.parents) {
+          for (const pid of n.parents) {
+            if (ids.has(pid)) {
+              edges.push({
+                from: pid,
+                to: n.id,
+                conflict: !!(n.conflictFrom && n.conflictFrom.includes(pid)),
+              });
+            }
+          }
+        }
+      }
+      return edges;
+    }
+
+    function computeChain(id, edges) {
+      if (!id) return null;
+      const chainNodes = new Set([id]);
+      const chainEdges = new Set();
+      // Walk upstream
+      const upQ = [id];
+      while (upQ.length) {
+        const cur = upQ.shift();
+        for (const e of edges) {
+          if (e.to === cur && !chainNodes.has(e.from)) {
+            chainNodes.add(e.from);
+            chainEdges.add(`${e.from}->${e.to}`);
+            upQ.push(e.from);
+          } else if (e.to === cur) {
+            chainEdges.add(`${e.from}->${e.to}`);
+          }
+        }
+      }
+      // Walk downstream
+      const downQ = [id];
+      while (downQ.length) {
+        const cur = downQ.shift();
+        for (const e of edges) {
+          if (e.from === cur && !chainNodes.has(e.to)) {
+            chainNodes.add(e.to);
+            chainEdges.add(`${e.from}->${e.to}`);
+            downQ.push(e.to);
+          } else if (e.from === cur) {
+            chainEdges.add(`${e.from}->${e.to}`);
+          }
+        }
+      }
+      return { nodes: chainNodes, edges: chainEdges };
+    }
+
+    function renderStats(vis) {
+      const topics = vis.filter(n => n.kind === 'topic').length;
+      const sources = nodes.filter(n => n.kind === 'source' && n.step <= currentStep).length;
+      const cited = nodes.filter(n => n.kind === 'source' && n.step <= currentStep && n.cited).length;
+      const conflicts = nodes.filter(n => n.kind === 'finding' && n.step <= currentStep && n.status === 'bad').length;
+      const checks = nodes.filter(n => n.id === 'f-check' && n.step <= currentStep).length;
+      $('statsBar').innerHTML = `
+        <span class="stat"><strong>${topics}</strong> topics</span>
+        <span class="stat"><strong>${sources}</strong> sources</span>
+        <span class="stat"><strong>${cited}</strong> cited</span>
+        <span class="stat" style="color:${conflicts ? 'var(--danger)' : 'inherit'}"><strong>${conflicts}</strong> conflict${conflicts === 1 ? '' : 's'}</span>
+        <span class="stat"><strong>${checks}</strong> local check${checks === 1 ? '' : 's'}</span>
+      `;
+    }
+
+    function renderTimeline() {
+      $('stepCount').textContent = `Step ${currentStep} / ${STEPS.length}`;
+      $('stepLabel').textContent = STEPS[currentStep - 1].label;
+      $('liveText').textContent = STEPS[currentStep - 1].live;
+      const isDone = currentStep === STEPS.length && !playing;
+      $('phaseBadge').textContent = isDone ? 'Synthesized' : 'Investigating';
+      $('phaseBadge').className = `badge ${isDone ? 'ok' : 'accent'}`;
+      $('statusDot').className = `pulse-dot ${isDone ? 'idle' : 'live'}`;
+      $('liveBanner').querySelector('.pulse-dot').className = `pulse-dot ${isDone ? 'idle' : 'live'}`;
+
+      $('timelineTrack').innerHTML = STEPS.map((s, i) => {
+        const st = i + 1;
+        const cls = st < currentStep ? 'done' : st === currentStep ? 'current' : '';
+        return `<div class="step-pip ${cls}" data-step="${st}" title="Step ${st}: ${s.label}"></div>`;
+      }).join('');
+      $('timelineTrack').querySelectorAll('.step-pip').forEach(el => {
+        el.onclick = () => { stopPlay(); currentStep = +el.dataset.step; render(); };
+      });
+    }
+
+    function renderMap(vis, edges, chain) {
+      const { pos, maxX, maxY } = computeLayout(vis);
+      const stage = $('stage');
+      stage.style.width = `${maxX}px`;
+      stage.style.height = `${maxY}px`;
+      stage.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+
+      const svg = $('edges');
+      svg.setAttribute('width', maxX);
+      svg.setAttribute('height', maxY);
+      svg.innerHTML = edges.map(e => {
+        const a = pos.get(e.from), b = pos.get(e.to);
+        if (!a || !b) return '';
+        const x1 = a.x + a.w, y1 = a.y + a.h / 2;
+        const x2 = b.x, y2 = b.y + b.h / 2;
+        const dx = Math.max(40, (x2 - x1) * 0.5);
+        const key = `${e.from}->${e.to}`;
+        const classes = ['edge'];
+        if (e.conflict) classes.push('conflict');
+        if (currentStep < STEPS.length && (nodes.find(n => n.id === e.to)?.step === currentStep)) classes.push('active-frontier');
+        if (chain) classes.push(chain.edges.has(key) ? 'highlight' : 'dim');
+        return `<path class="${classes.join(' ')}" d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}" />`;
+      }).join('');
+
+      const container = $('nodes');
+      container.innerHTML = vis.map(n => {
+        const b = pos.get(n.id);
+        if (!b) return '';
+        const cls = ['node', `node-${n.kind}`];
+        if (selectedId === n.id) cls.push('selected');
+        else if (chain) cls.push(chain.nodes.has(n.id) ? 'in-chain' : 'dim');
+        if (currentStep < STEPS.length && n.step === currentStep) cls.push('is-live');
+
+        let inner = '';
+        if (n.kind === 'root') {
+          inner = `
+            <div class="node-kicker"><span>Question</span><span>${currentStep < STEPS.length ? 'Live' : 'Complete'}</span></div>
+            <div class="node-title">${n.title}</div>
+            <div class="node-sub">${n.sub}</div>
+            <div class="node-tags">${(n.tags || []).map(t => `<span class="badge ${t.cls || ''}">${t.text}</span>`).join('')}</div>
+          `;
+        } else if (n.kind === 'topic') {
+          const totalKids = nodes.filter(x => x.kind === 'source' && x.parent === n.id && x.step <= currentStep).length;
+          const isCol = collapsed.has(n.id);
+          inner = `
+            <div class="node-kicker"><span>Topic</span><span>${totalKids} source${totalKids === 1 ? '' : 's'}</span></div>
+            <div class="node-title">${n.title}</div>
+            <div class="node-sub">${n.sub}</div>
+            ${totalKids ? `<button class="collapse-btn" data-collapse="${n.id}" title="${isCol ? 'Expand topic' : 'Collapse topic'}">${isCol ? '+' : '−'}</button>` : ''}
+          `;
+        } else if (n.kind === 'source') {
+          const tags = [
+            n.provider ? { text: n.provider, cls: n.provider === 'Exa' ? 'info' : '' } : null,
+            n.cited ? { text: 'Cited', cls: 'ok' } : null,
+            n.conflict ? { text: 'Conflict', cls: 'bad' } : null,
+            n.cached ? { text: 'Cached' } : null,
+          ].filter(Boolean);
+          inner = `
+            <div class="node-kicker"><span>${n.host}</span><span>${n.primary ? 'Primary' : 'Web'}</span></div>
+            <div class="node-title">${n.title}</div>
+            <div class="node-sub">${n.sub}</div>
+            <div class="node-tags">${tags.map(t => `<span class="badge ${t.cls || ''}">${t.text}</span>`).join('')}</div>
+          `;
+        } else if (n.kind === 'finding') {
+          inner = `
+            <div class="node-kicker"><span>Finding</span><span class="badge ${n.status}">${n.verdict}</span></div>
+            <div class="node-title">${n.title}</div>
+            <div class="node-sub">${n.sub}</div>
+          `;
+        }
+        return `<div class="${cls.join(' ')}" data-id="${n.id}" role="button" tabindex="0" style="left:${b.x}px;top:${b.y}px;">${inner}</div>`;
+      }).join('');
+
+      container.querySelectorAll('.node').forEach(el => {
+        el.onclick = (e) => {
+          const colBtn = e.target.closest('[data-collapse]');
+          if (colBtn) {
+            e.stopPropagation();
+            const tid = colBtn.dataset.collapse;
+            if (collapsed.has(tid)) collapsed.delete(tid); else collapsed.add(tid);
+            render();
+            return;
+          }
+          selectedId = el.dataset.id;
+          render();
+        };
+        el.onkeydown = (e) => {
+          if (e.key === 'Enter') { selectedId = el.dataset.id; render(); }
+          if (e.key === ' ' && el.dataset.id.startsWith('t-')) {
+            e.preventDefault();
+            if (collapsed.has(el.dataset.id)) collapsed.delete(el.dataset.id); else collapsed.add(el.dataset.id);
+            render();
+          }
+        };
+      });
+
+      // Keep column headers aligned with pan/zoom
+      const hdrs = [32, 296, 540, 828];
+      [...$('colHeaders').children].forEach((el, i) => {
+        el.style.left = `${panX + hdrs[i] * scale}px`;
+      });
+      $('zoomReadout').textContent = `${Math.round(scale * 100)}%`;
+    }
+
+    function renderOutline(vis) {
+      const root = vis.find(n => n.kind === 'root');
+      const topics = vis.filter(n => n.kind === 'topic');
+      const findings = vis.filter(n => n.kind === 'finding');
+      let html = `<div class="outline-card">`;
+      if (root) html += `<h2 class="outline-q">${root.title}</h2>`;
+      for (const t of topics) {
+        const kids = nodes.filter(x => x.kind === 'source' && x.parent === t.id && x.step <= currentStep);
+        const isCol = collapsed.has(t.id);
+        html += `<div class="outline-branch">
+          <button class="outline-branch-head" data-toggle="${t.id}">
+            <strong>${t.title}</strong>
+            <span class="badge">${isCol ? '+' : '−'} ${kids.length} source${kids.length === 1 ? '' : 's'}</span>
+          </button>`;
+        if (!isCol) {
+          for (const s of kids) {
+            html += `<button class="outline-item ${selectedId === s.id ? 'selected' : ''}" data-pick="${s.id}">
+              <div style="display:flex;justify-content:space-between;gap:8px;">
+                <strong>${s.title}</strong>
+                <span class="badge ${s.conflict ? 'bad' : s.cited ? 'ok' : ''}">${s.conflict ? 'Conflict' : s.cited ? 'Cited' : s.host}</span>
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">${s.snippet || s.sub}</div>
+            </button>`;
+          }
+        }
+        html += `</div>`;
+      }
+      if (findings.length) {
+        html += `<div style="margin-top:20px;"><div class="insp-label">Synthesized findings</div>`;
+        for (const f of findings) {
+          html += `<button class="outline-item ${selectedId === f.id ? 'selected' : ''}" data-pick="${f.id}">
+            <div style="display:flex;justify-content:space-between;gap:8px;">
+              <strong>${f.title}</strong>
+              <span class="badge ${f.status}">${f.verdict}</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">${f.sub}</div>
+          </button>`;
+        }
+        html += `</div>`;
+      }
+      html += `</div>`;
+      const wrap = $('outlineWrap');
+      wrap.innerHTML = html;
+      wrap.querySelectorAll('[data-toggle]').forEach(b => b.onclick = () => {
+        const id = b.dataset.toggle;
+        if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id);
+        render();
+      });
+      wrap.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
+        selectedId = b.dataset.pick;
+        render();
+      });
+    }
+
+    function renderInspector() {
+      const ws = $('workspace');
+      const node = nodes.find(n => n.id === selectedId && n.step <= currentStep);
+      if (!node) {
+        ws.classList.add('no-inspector');
+        $('inspector').hidden = true;
+        return;
+      }
+      ws.classList.remove('no-inspector');
+      $('inspector').hidden = false;
+      $('inspKind').textContent = ({ root: 'Question', topic: 'Topic branch', source: 'Source evidence', finding: 'Finding' })[node.kind];
+
+      let html = `<h3 class="insp-title">${node.title}</h3>`;
+
+      if (node.kind === 'source') {
+        html += `
+          <div class="quote ${node.conflict ? 'conflict' : ''}">${node.snippet}</div>
+          <dl class="meta-grid">
+            <dt>Host</dt><dd>${node.host}</dd>
+            <dt>Provider</dt><dd>${node.provider}</dd>
+            <dt>Locked</dt><dd>${node.locked}</dd>
+            <dt>Status</dt><dd>${node.conflict ? 'Conflict flagged' : node.cited ? 'Cited in answer' : 'Retrieved lead'}</dd>
+          </dl>
+          <div class="insp-actions">
+            <button class="btn btn-primary" data-act="Open source at exact passage">Open at passage ↗</button>
+            <button class="btn" data-act="Drafted counterexample check for this source">Find counterexamples…</button>
+            <button class="btn" data-act="Saved source to project knowledge">Save to project knowledge</button>
+          </div>
+        `;
+      } else if (node.kind === 'topic') {
+        html += `
+          <div class="quote">${node.query}</div>
+          <div style="font-size:12px;color:var(--text-muted);">${node.sub}</div>
+          <div class="insp-actions">
+            <button class="btn btn-primary" id="digDeeperBtn">Branch deeper (add live node) +</button>
+            <button class="btn" data-act="Drafted counterexample query for ${node.title}">Seek conflicting evidence…</button>
+          </div>
+        `;
+      } else if (node.kind === 'finding') {
+        const linked = (node.parents || []).map(id => nodes.find(x => x.id === id)).filter(Boolean);
+        html += `
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.5;">${node.detail || node.sub}</div>
+          <div>
+            <div class="insp-label">Linked evidence (${linked.length})</div>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              ${linked.map(l => `<button class="link-row" data-jump="${l.id}">
+                <span>${l.title}</span>
+                <span class="badge ${node.conflictFrom?.includes(l.id) ? 'bad' : 'ok'}">${node.conflictFrom?.includes(l.id) ? 'Conflict' : 'Supports'}</span>
+              </button>`).join('')}
+            </div>
+          </div>
+          <div class="insp-actions">
+            <button class="btn btn-primary" data-act="Staged claim challenge in composer">Challenge this claim…</button>
+            <button class="btn" data-act="Staged Research & Build experiment in composer">Design local test…</button>
+          </div>
+        `;
+      } else {
+        html += `<div style="font-size:12px;color:var(--text-muted);line-height:1.5;">${node.detail}</div>
+          <div class="insp-actions">
+            <button class="btn btn-primary" id="replayRootBtn">Replay live growth ▶</button>
+          </div>`;
+      }
+
+      $('inspBody').innerHTML = html;
+      $('inspBody').querySelectorAll('[data-act]').forEach(b => b.onclick = () => toast(b.dataset.act));
+      $('inspBody').querySelectorAll('[data-jump]').forEach(b => b.onclick = () => { selectedId = b.dataset.jump; render(); });
+      const dig = $('digDeeperBtn');
+      if (dig) dig.onclick = () => spawnFollowup(node);
+      const replay = $('replayRootBtn');
+      if (replay) replay.onclick = startPlay;
+    }
+
+    function spawnFollowup(topic) {
+      extraCount++;
+      const id = `s-extra-${extraCount}`;
+      nodes.push({
+        id,
+        kind: 'source',
+        step: 1,
+        parent: topic.id,
+        host: 'exa.ai/deep',
+        title: `Follow-up finding #${extraCount}: ${topic.title}`,
+        provider: 'Exa',
+        cited: true,
+        primary: false,
+        url: `https://example.org/research/${extraCount}`,
+        locked: 'live branch',
+        snippet: `Simulated deeper Exa branch spawned under "${topic.title}". In the real app, this calls Exa semantic discovery and attaches verified passages here.`,
+        sub: 'Spawned live from the inspector drawer.'
+      });
+      collapsed.delete(topic.id);
+      selectedId = id;
+      render();
+      toast(`Added new source under ${topic.title}`);
+    }
+
+    function render() {
+      const vis = visibleNodes();
+      const edges = computeEdges(vis);
+      const chain = computeChain(selectedId, edges);
+      renderStats(vis);
+      renderTimeline();
+      $('canvasWrap').hidden = viewMode !== 'map';
+      $('outlineWrap').hidden = viewMode !== 'outline';
+      if (viewMode === 'map') renderMap(vis, edges, chain);
+      else renderOutline(vis);
+      renderInspector();
+    }
+
+    function fitView() {
+      const vis = visibleNodes();
+      const { maxX, maxY } = computeLayout(vis);
+      const rect = $('canvasWrap').getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      scale = Math.min(1, Math.max(0.55, Math.min((rect.width - 36) / maxX, (rect.height - 92) / maxY)));
+      panX = Math.max(12, (rect.width - maxX * scale) / 2);
+      panY = Math.max(18, (rect.height - 44 - maxY * scale) / 2);
+      render();
+    }
+
+    function stopPlay() {
+      playing = false;
+      clearInterval(playTimer);
+      playTimer = null;
+      $('playBtn').textContent = 'Play live';
+    }
+    function startPlay() {
+      stopPlay();
+      if (currentStep >= STEPS.length) currentStep = 1;
+      playing = true;
+      $('playBtn').textContent = 'Pause';
+      selectedId = null;
+      render();
+      playTimer = setInterval(() => {
+        if (currentStep >= STEPS.length) {
+          stopPlay();
+          selectedId = 'f-nfs';
+          render();
+          return;
+        }
+        currentStep++;
+        render();
+      }, 1150);
+    }
+
+    // Wire UI
+    $('playBtn').onclick = () => playing ? stopPlay() : startPlay();
+    $('stepBtn').onclick = () => {
+      stopPlay();
+      currentStep = currentStep >= STEPS.length ? 1 : currentStep + 1;
+      render();
+    };
+    $('resetBtn').onclick = () => {
+      stopPlay();
+      nodes = structuredClone(BASE_NODES);
+      extraCount = 0;
+      collapsed.clear();
+      filter = 'all';
+      document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.filter === 'all'));
+      currentStep = 7;
+      selectedId = 'f-nfs';
+      fitView();
+    };
+    $('inspClose').onclick = () => { selectedId = null; render(); };
+    $('themeBtn').onclick = () => {
+      const root = document.documentElement;
+      const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      root.dataset.theme = next;
+      $('themeBtn').textContent = next === 'dark' ? 'Light' : 'Dark';
+    };
+    $('viewMap').onclick = () => {
+      viewMode = 'map';
+      $('viewMap').classList.add('on'); $('viewOutline').classList.remove('on');
+      $('viewMap').setAttribute('aria-pressed', 'true'); $('viewOutline').setAttribute('aria-pressed', 'false');
+      render();
+    };
+    $('viewOutline').onclick = () => {
+      viewMode = 'outline';
+      $('viewOutline').classList.add('on'); $('viewMap').classList.remove('on');
+      $('viewOutline').setAttribute('aria-pressed', 'true'); $('viewMap').setAttribute('aria-pressed', 'false');
+      render();
+    };
+    document.querySelectorAll('.chip').forEach(c => c.onclick = () => {
+      filter = c.dataset.filter;
+      document.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === c));
+      render();
+    });
+
+    // Zoom & pan
+    $('zoomIn').onclick = () => { scale = Math.min(1.6, scale + 0.12); render(); };
+    $('zoomOut').onclick = () => { scale = Math.max(0.45, scale - 0.12); render(); };
+    $('fitBtn').onclick = fitView;
+
+    let dragging = false, sx = 0, sy = 0, spx = 0, spy = 0;
+    const wrap = $('canvasWrap');
+    wrap.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.node, .canvas-hud, .live-banner')) return;
+      dragging = true;
+      sx = e.clientX; sy = e.clientY; spx = panX; spy = panY;
+      wrap.classList.add('dragging');
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      panX = spx + (e.clientX - sx);
+      panY = spy + (e.clientY - sy);
+      render();
+    });
+    window.addEventListener('pointerup', () => { dragging = false; wrap.classList.remove('dragging'); });
+    wrap.addEventListener('wheel', (e) => {
+      if (viewMode !== 'map') return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.08 : -0.08;
+      scale = Math.min(1.6, Math.max(0.45, scale + delta));
+      render();
+    }, { passive: false });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { selectedId = null; render(); }
+      if (e.key === 'ArrowRight') { stopPlay(); currentStep = Math.min(STEPS.length, currentStep + 1); render(); }
+      if (e.key === 'ArrowLeft') { stopPlay(); currentStep = Math.max(1, currentStep - 1); render(); }
+    });
+    window.addEventListener('resize', () => { if (viewMode === 'map') fitView(); });
+
+    fitView();
+  </script>
+</body>
+</html>

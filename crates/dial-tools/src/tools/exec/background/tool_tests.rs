@@ -34,9 +34,11 @@ fn default_wait_yields_while_a_quiet_job_is_still_running() {
             network: false,
             kernel_pid: 0,
             work: Box::new(move |_| {
-                parked
-                    .recv_timeout(Duration::from_secs(30))
-                    .unwrap_or_default()
+                ToolOutput::ok(
+                    parked
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap_or_default(),
+                )
             }),
         }))
         .unwrap();
@@ -109,7 +111,7 @@ fn output_cursor_replays_bounded_pipe_deltas_without_consuming_the_shared_read()
             command: "controlled capture".into(),
             network: false,
             kernel_pid: 0,
-            work: Box::new(move |_| parked.recv().unwrap_or_default()),
+            work: Box::new(move |_| ToolOutput::ok(parked.recv().unwrap_or_default())),
         }))
         .unwrap();
     let ring = tool.table().snapshot(&name).unwrap().ring;
@@ -197,7 +199,7 @@ fn output_cursor_rejects_malformed_and_unsupported_requests() {
             command: "pipe".into(),
             network: false,
             kernel_pid: 0,
-            work: Box::new(|_| String::new()),
+            work: Box::new(|_| ToolOutput::ok(String::new())),
         }))
         .unwrap();
     let initial = run(
@@ -704,4 +706,51 @@ fn tool_jobs_share_capacity_and_finished_names_can_be_reused() {
         json!({"action":"wait", "name":"job0", "timeout":5}),
     );
     assert!(result.is_error && result.text.contains("replacement result"));
+}
+
+#[test]
+fn a_failed_cell_is_reported_as_failed_by_every_view_of_its_job() {
+    let (_dir, ws) = workspace();
+    let tool = owner();
+    let adopt = |output: ToolOutput| {
+        tool.adopt_job(AdoptedJob::Cell(CellJob {
+            command: "cell".into(),
+            network: false,
+            kernel_pid: 0,
+            work: Box::new(move |_| output),
+        }))
+        .unwrap()
+    };
+    let failed = adopt(ToolOutput {
+        data: Some(json!({"error":"ValueError: bad","runtime_state":"ready"})),
+        ..ToolOutput::err("ValueError: bad")
+    });
+    let passed = adopt(ToolOutput::ok("42".into()));
+    for (name, is_error, label) in [
+        (&failed, true, "exited (failed)"),
+        (&passed, false, "exited (completed)"),
+    ] {
+        for args in [
+            json!({"action":"wait", "name":name, "timeout":5}),
+            json!({"action":"output", "name":name}),
+            json!({"action":"output", "name":name, "cursor":"start"}),
+        ] {
+            let output = run(&tool, &ws, args.clone());
+            assert_eq!(output.is_error, is_error, "{args}: {}", output.text);
+            assert!(output.text.contains(label), "{args}: {}", output.text);
+            if is_error {
+                assert_eq!(output.data.unwrap()["eval"]["runtime_state"], "ready");
+            }
+        }
+        let jobs = tool.jobs_view(None).jobs;
+        let job = jobs.iter().find(|job| job.name == *name).unwrap();
+        assert_eq!(job.status, label);
+        let events = tool.drain_notifications();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.name == *name && event.text.contains(label))
+                || *name == passed,
+        );
+    }
 }

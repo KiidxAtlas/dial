@@ -22,6 +22,7 @@ fn request_is_a_bearer_post_with_the_query_text() {
         limit: 3,
         recency: None,
         today: 19_723,
+        intent: None,
         filter: &filter,
     };
     let request = build(&query, "secret");

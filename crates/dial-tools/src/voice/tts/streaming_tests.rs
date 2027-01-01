@@ -100,7 +100,7 @@ fn openai_pcm_reaches_player_before_eof_and_a_stalled_stream_can_be_stopped() {
         thread::scope(|scope| {
             let watched = &played;
             let server = scope.spawn(move || {
-                let (mut connection, _) = listen.accept().unwrap();
+                let mut connection = crate::tools::testkit::accept(&listen);
                 connection.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
                 let mut request = BufReader::new(&mut connection);
                 let mut line = String::new();

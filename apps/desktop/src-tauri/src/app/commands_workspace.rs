@@ -520,6 +520,31 @@ pub(super) async fn file_open(
     .map_err(|e| e.to_string())?
 }
 
+/// Open an absolute local file or folder (including outside the workspace) in its default app,
+/// or at `line` via the VS Code URI handler when available.
+#[tauri::command]
+pub(super) async fn open_external_file(
+    webview: tauri::Webview,
+    path: String,
+    line: Option<u32>,
+) -> Result<(), String> {
+    main_only(&webview, "open files")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = files::openable_external(&path)?;
+        if file.is_file()
+            && let Some(line) = line
+            && let Ok(uri) = files::vscode_line_uri(&file, line)
+            && tauri_plugin_opener::open_url(uri, None::<&str>).is_ok()
+        {
+            return Ok(());
+        }
+        tauri_plugin_opener::open_path(&file, None::<&str>)
+            .map_err(|e| format!("Could not open {path}: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Fuzzy-search files inside the workspace for `@` mentions in the composer.
 #[tauri::command]
 pub(super) async fn search_files(

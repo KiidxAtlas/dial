@@ -64,11 +64,12 @@ the common policy into model code.
 
 | Adjustment | Existing selection branch | Assembly/text owner |
 | --- | --- | --- |
-| Lean guidance (`lean`) | `base/lifecycle.rs::rebuild_system`: `lean_tools` (context-overflow fallback), `lean_local()` or `local_escalated()`; local tier/escalation decisions stay in `model/local_profile.rs` | `window/prompt.rs::full_guidance`: the shared sections, without visual verification unless a browser or computer tool is offered, plus the compact helper and delegation clauses. There is no separate lean wording; a shorter lean prompt would need its own outcome evidence |
+| Lean guidance (`lean`) | `base/lifecycle.rs::rebuild_system`: `lean_tools` (context-overflow fallback), `lean_local()` or `local_escalated()`; local tier/escalation decisions stay in `model/local_profile.rs` | `window/prompt.rs::full_guidance`: the shared sections, without visual verification unless a browser or computer tool is offered, plus a rule for greetings and questions about the chat. There is no separate lean wording; a shorter lean prompt would need its own outcome evidence |
 | One-call operation (`one_call`) | `model/local_profile.rs::local_one_call`: small local tier with reliability enabled and no passing saved batch fixture | `window/prompt.rs::full_guidance`: `LEAN_ONE_CALL` plus `CALL_CONTRACT_PRECEDENCE` replace `LEAN_BATCHING`; the precedence line appears only while this presentation limits calls. Request-scoped limits from reliability recovery carry their own transient tool contract |
 | Worked loop (`worked_example`) | `base/lifecycle.rs::rebuild_system`: `local_one_call()` | `window/prompt.rs::worked_example` / `example_edit`: active edit grammar, labelled as an illustration without invented check output; requires `search.text`, `read.file`, `edit.modify` and either `verify` (preferred, shown as an edit `verify` list) or `shell.run`; built-in guidance only |
-| Compact guidance (`concise_guidance`) | `base/lifecycle.rs::rebuild_system`: efficiency enabled, non-hermetic run | `window/prompt.rs::full_guidance` / `scoped_guidance`: shared execution, verification and delegation policy with capability-gated rules. `tools` discovers, loads, and unloads actions; `agent` question actions provide tool-free reasoning; `skill` actions manage procedures; `plan` action=checkpoint with operation=rewind completes investigations. Schemas and runtime refusals retain operation mechanics and permissions. Byte-budget tests guard prompt size |
-| Cross-tool habits | Configured tool offer; a rule appears only when every tool it names is offered | `system.rs` `READ_BATCH_RULE`, `SEARCH_SCOPE_RULE`, `VERIFY_REPRO_RULE`, `EVAL_SHELL_RULE`, assembled with the other optional tool-policy bullets in `window/prompt.rs::full_guidance`. They say when to use a feature; the tool description keeps its mechanics, so do not restate a description here |
+| Compact environment (`concise_guidance`) | `base/lifecycle.rs::rebuild_system`: efficiency enabled, non-hermetic run | `window/prompt.rs::environment_prompt`: compact MCP inventory and loadable names. The working policy is the same with or without it. Byte-budget tests guard prompt size |
+| Working habits (`habits`) | `[habits]` settings (Settings → Model → Working habits) | `window/prompt.rs::full_guidance`: one line per habit after `WORKING`, `EDIT_RULE` and `CHECK_RULES`. Off removes the line, or swaps in the rule its absence needs (`TESTS_WHEN_KEPT`, `NO_PROGRESS_UPDATES_RULE`, `REPORT_CHECKS_RULE`). Safety, trust, honesty and core working rules have no switch. `comment_style` also selects `CODE_COMMENTS` for workers that edit |
+| Tool rules | Configured tool offer; a rule appears only when its tool is offered | `system.rs` `SHELL_RULE` (or `SHELL_SEARCH_RULE` without `search`), `EVAL_RULE`, `VERIFY_REPRO_RULE`, `SKILL_RULE` and similar, assembled in `window/prompt.rs::full_guidance`. They say when to use a tool; the tool description keeps its mechanics, so do not restate a description here |
 | Capability scoping | Configured tool offer, not transient tool loading | `window/prompt.rs::full_guidance` / `scoped_guidance`: tool-specific rules, visual/preview sections and delegation sections |
 | Delegation preference (`prefer_subagents`) | `base/lifecycle.rs::rebuild_system`: `task.prefer_subagents` | `window/prompt.rs::scoped_guidance`: shared selective/specialist policy, only when worker delegation is offered |
 
@@ -80,8 +81,8 @@ an explicit selection condition and evaluation again after model upgrades. Assem
 alone do not establish a live-model improvement.
 
 Presentation inputs are named in `window/prompt.rs::Presentation`; one-call mode implies lean
-workflow. Compact guidance reuses existing short policy sections without narrowing the tool offer
-or changing approval/check enforcement. Tool loading does not rewrite these sections; local
+workflow. Habits and compact environments do not narrow the tool offer
+or change approval/check enforcement. Tool loading does not rewrite these sections; local
 escalation can rebuild them at turn boundaries. Verification follows the selected delegation
 preference and existing check ownership, not merely tool availability.
 

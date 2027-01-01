@@ -162,8 +162,9 @@ test(`${browserName}: everyday coding — approve a batch, then review the edit 
   ]);
   const chat = page.locator('.scroller');
   await chat.getByText('The limiter test passes.').waitFor();
-  const run = chat.locator('.row.k-run').last();
-  await run.getByText('Check passed', { exact: true }).waitFor();
+  const run = chat.locator('.row.k-work').last();
+  await run.locator('.work-line').press('Enter');
+  await run.getByText('12 tests passed', { exact: true }).waitFor();
   assert.doesNotMatch(await run.innerText(), /Verifying|remaining/);
   const summary = chat.locator('.head').filter({ has: page.getByRole('button', { name: 'Review changes' }) }).last();
   await summary.getByText(/1 check passed/).waitFor();
@@ -281,7 +282,7 @@ test(`${browserName}: recovery — an engine outage, a provider failure and Retr
     ] });
   });
   const chat = page.locator('.scroller');
-  await chat.getByRole('button', { name: /Retry/ }).press('Enter');
+  await chat.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
   await page.locator('.send-group .stop').waitFor();
   await page.evaluate(() => {
     const p = window.__preview;
@@ -290,7 +291,7 @@ test(`${browserName}: recovery — an engine outage, a provider failure and Retr
     ] });
   });
   await chat.getByText('The limiter returns 429 with Retry-After.').waitFor();
-  assert.equal(await chat.getByRole('button', { name: /Retry/ }).count(), 0);
+  assert.equal(await chat.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
   assert.deepEqual(await attempts(), ['send_prompt', 'retry_turn']);
   assert.equal(await chat.locator('.k-user .user-text').filter({ hasText: draft }).count(), 1);
   assert.equal(await prompt.inputValue(), '');
@@ -371,7 +372,7 @@ test(`${browserName}: debugging — a passing rerun does not hide an independent
   ], 'The clock fix makes unit pass; lint still fails.');
   const chat = page.locator('.scroller');
   await chat.getByText('The clock fix makes unit pass; lint still fails.').waitFor();
-  const firstRun = await chat.locator('.row.k-run').last().innerText();
+  const firstRun = await chat.locator('.row.k-work').last().innerText();
   assert.match(firstRun, /failed/i, 'the unresolved lint failure stays visible');
   const summaries = chat.locator('.head').filter({ hasText: /\d+ checks?\b/ });
   const firstSummary = await summaries.last().innerText();
@@ -477,10 +478,12 @@ test(`${browserName}: recovery with a partial write — a turn that edited a fil
       e, { kind: 'error', message: 'Provider offline: connection refused' }] });
   }, [edit('tool:q1', 'Created src/server/quota.rs (+40)'), quota(1)]);
   const chat = page.locator('.scroller');
-  const retry = chat.getByRole('button', { name: /Retry/ });
+  const retry = chat.getByRole('button', { name: 'Try again', exact: true });
   await retry.waitFor();
   // The write happened: the transcript and Changes both say so before any retry.
   await chat.getByText('Provider offline: connection refused').waitFor();
+  await chat.locator('.work-line').last().press('Enter');
+  await chat.locator('.tool').filter({ hasText: 'quota.rs' }).first().waitFor();
   assert.ok(await chat.locator('.tool').filter({ hasText: 'quota.rs' }).count() >= 1, 'the completed edit stays in the failed turn');
   await page.evaluate(async () => { const { ui } = await import('/src/ui.ts'); ui.inspectorOpen = true; ui.inspectorTab = 'changes'; });
   const changes = page.locator('aside.inspector');
@@ -496,6 +499,8 @@ test(`${browserName}: recovery with a partial write — a turn that edited a fil
   assert.equal(await retry.count(), 0, 'Retry retires once the turn succeeds');
   // One file, changed twice: listed once, and the earlier write is not hidden as if undone.
   assert.equal(await changes.getByText('quota.rs', { exact: true }).count(), 1);
+  for (const line of await chat.locator('.work-line[aria-expanded=false]').elementHandles()) await line.press('Enter');
+  await chat.locator('.tool').filter({ hasText: 'quota.rs' }).nth(1).waitFor();
   assert.ok(await chat.locator('.tool').filter({ hasText: 'quota.rs' }).count() >= 2, 'both writes remain in the history');
   assert.deepEqual(await page.evaluate(() => window.__preview.calls.filter(cmd => ['send_prompt', 'retry_turn'].includes(cmd))), ['send_prompt', 'retry_turn']);
 });

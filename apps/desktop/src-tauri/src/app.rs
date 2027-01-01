@@ -167,7 +167,9 @@ struct Shared {
     wake: Mutex<Sender<()>>,
     /// The Terminal panel's shells, all running in the open workspace.
     terminals: Mutex<Terminals>,
-    provider_setup: Mutex<Option<ProviderSetup>>,
+    /// The account connection, then the connectors-and-skills one ([`SETUP_TOOLS`]). They are
+    /// separate so that opening Providers never cuts off a running install.
+    provider_setup: Mutex<[Option<ProviderSetup>; 2]>,
     /// The selection used for the next launch, never an engine already running in a tab.
     selected: Mutex<Option<SelectedEngine>>,
     /// The snapshot the UI has, so each `snapshot` event carries only what changed.
@@ -873,6 +875,7 @@ fn snapshot_of(inner: &mut Inner) -> Snapshot {
         snapshot.turn_running = false;
         snapshot.turn_started_at_ms = None;
         snapshot.waiting_for_background = false;
+        snapshot.waiting_jobs.clear();
         snapshot.plan.clear();
         snapshot.approvals.clear();
         snapshot.question = None;
@@ -1274,16 +1277,18 @@ fn publish(app: &AppHandle) {
         );
         // Setup owns a separate RPC connection. Its prompts never enter a chat transcript.
         {
-            let mut slot = shared
+            let mut slots = shared
                 .provider_setup
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let workspace = inner.sessions.workspace().map(|w| w.root.as_str());
-            if let Some(setup) = slot.take_if(|s| s.workspace.as_deref() != workspace) {
+            if let Some(setup) =
+                slots[SETUP_ACCOUNTS].take_if(|s| s.workspace.as_deref() != workspace)
+            {
                 let _ = setup.output.send(serde_json::json!({"event":"failed", "message":"The project changed; reopen provider setup."}));
                 setup.retire();
             }
-            if let Some(setup) = slot.as_ref() {
+            for setup in slots.iter().flatten() {
                 for event in setup
                     .engine
                     .drain()
@@ -5105,6 +5110,11 @@ fn panel_root(shared: &Shared, expected: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+const SETUP_ACCOUNTS: usize = 0;
+/// Connectors, skills and the default model without a project. Its changes are for every project,
+/// so opening one neither closes it nor stops its running install.
+const SETUP_TOOLS: usize = 1;
+
 struct ProviderSetup {
     id: u32,
     workspace: Option<String>,
@@ -5123,6 +5133,7 @@ impl ProviderSetup {
 fn provider_setup_open(
     shared: State<'_, Shared>,
     workspace_root: Option<String>,
+    tools: Option<bool>,
     output: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<u32, String> {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -5130,6 +5141,10 @@ fn provider_setup_open(
     let inner = shared.lock();
     if workspace_root.as_deref() != inner.sessions.workspace().map(|w| w.root.as_str()) {
         return Err("The project changed before sign-in could load".into());
+    }
+    let tools = tools == Some(true);
+    if tools && workspace_root.is_some() {
+        return Err("The open project's engine handles its connectors and skills".into());
     }
     let root = match workspace_root.as_deref() {
         Some(path) => PathBuf::from(path),
@@ -5145,17 +5160,27 @@ fn provider_setup_open(
         .launch_program(&root, program.clone())
         .ok_or(PREVIEW_NOTICE)?;
     let workspace = workspace_root.is_some();
-    let mut slot = shared
+    let mut slots = shared
         .provider_setup
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let slot = &mut slots[if tools { SETUP_TOOLS } else { SETUP_ACCOUNTS }];
     let previous = slot.take().map(|old| {
         let lifetime = old.engine.lifetime();
         old.retire();
         lifetime
     });
     let engine = Engine::spawn_checked(
-        move || engine::provider_setup::prepare(&program, &root, workspace, legacy),
+        move || {
+            engine::provider_setup::prepare(&program, &root, workspace, || {
+                // An older engine would treat the home folder as the project and save there.
+                if tools {
+                    Err("unknown RPC method: this engine sets up connectors and skills only in a project".into())
+                } else {
+                    Ok(legacy())
+                }
+            })
+        },
         shared.engine_waker(),
         previous,
         false,
@@ -5190,6 +5215,13 @@ async fn provider_setup_call(
         "set_setting",
         "reset_setting",
         "list_models",
+        // Connectors and skills without a project; the engine saves these for every project.
+        "list_extensions",
+        "extension_action",
+        "list_skills",
+        "skill_action",
+        "mcp_logout",
+        "set_settings",
     ]
     .into_iter()
     .find(|m| *m == method)
@@ -5202,8 +5234,14 @@ async fn provider_setup_call(
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let setup = setup
-            .as_ref()
-            .filter(|s| s.id == id && s.workspace.as_deref() == workspace)
+            .iter()
+            .enumerate()
+            .filter(|(slot, s)| {
+                *slot == SETUP_TOOLS
+                    || s.as_ref()
+                        .is_some_and(|s| s.workspace.as_deref() == workspace)
+            })
+            .find_map(|(_, s)| s.as_ref().filter(|s| s.id == id))
             .ok_or("Provider setup has closed")?;
         setup.engine.rpc(method, params)?
     };
@@ -5212,12 +5250,14 @@ async fn provider_setup_call(
 
 #[tauri::command]
 fn provider_setup_close(shared: State<'_, Shared>, id: u32) {
-    let mut slot = shared
+    let mut slots = shared
         .provider_setup
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    if let Some(setup) = slot.take_if(|s| s.id == id) {
-        setup.retire();
+    for slot in slots.iter_mut() {
+        if let Some(setup) = slot.take_if(|s| s.id == id) {
+            setup.retire();
+        }
     }
 }
 
@@ -5596,6 +5636,7 @@ fn run_app(
             crate::identities::identities_create,
             crate::identities::identities_duplicate,
             crate::identities::identities_export,
+            crate::identities::identities_import,
             crate::identities::identities_update,
             crate::identities::identities_delete,
             crate::identities::identities_import_agents_md,
@@ -5615,6 +5656,7 @@ fn run_app(
             crate::identities::identities_remove_doc,
             crate::identities::identities_save_action,
             crate::identities::identities_remove_action,
+            crate::feedback::submit_feedback,
             snapshot,
             set_answer_style,
             refresh_settings,
@@ -5751,6 +5793,7 @@ fn run_app(
             commands_workspace::file_git_identity_set,
             commands_workspace::file_grep,
             commands_workspace::file_open,
+            commands_workspace::open_external_file,
             app_runner_vm_ssh_setup_cancel,
             crate::app_disk::app_runner_remove_disk,
             commands_workspace::search_files,
@@ -5776,6 +5819,7 @@ fn run_app(
             browser::browser_open_file,
             browser::browser_stop_local,
             browser::browser_local_servers,
+            browser::browser_stop_server,
             crate::app_disk::app_runner_import,
             crate::app_disk::app_runner_import_cancel,
             crate::app_runner::app_runner_preferred_target,
@@ -5851,7 +5895,7 @@ fn run_app(
                 home,
                 wake: Mutex::new(wake_tx),
                 terminals: Mutex::new(Terminals::default()),
-                provider_setup: Mutex::new(None),
+                provider_setup: Default::default(),
                 selected: Mutex::new(selected),
                 published: Mutex::new(Published::default()),
                 answer_style: Mutex::new(answer_style),
@@ -5882,6 +5926,7 @@ fn run_app(
                     .and_then(|exe| exe.parent().map(Path::to_path_buf))
                     .ok_or(error)?,
             };
+            crate::launcher::register_media_tools(&resource_dir);
             app.manage(crate::app_runner::AppRunner::new(
                 app.handle().clone(),
                 resource_dir,
@@ -5932,6 +5977,8 @@ fn run_app(
                 None => builder,
             };
             let webview = builder.build()?;
+            #[cfg(target_os = "macos")]
+            crate::display_rate::follow_screen(&webview);
             if let Some(window) = app.get_window("main") {
                 initial_placement.restore(&window);
             }

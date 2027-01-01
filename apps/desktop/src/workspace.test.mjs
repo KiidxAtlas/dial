@@ -63,6 +63,32 @@ test('workspace resume isolates projects and chats, keeping only relative files 
   await nextTick();
 });
 
+test('citation highlights preserve anchors, stay scoped to the chat and never turn invalid links into searches', async t => {
+  const vite = await bridgeServer(t);
+  const { openEvidencePassage, openInBrowser, workspace } = await vite.ssrLoadModule('/src/workspace.ts');
+  const { snapshot } = await vite.ssrLoadModule('/src/bridge.ts');
+  snapshot.value = { workspace: { root: '/a' }, sessionId: 'one', connection: { state: 'live' }, sessions: [] };
+  const url = 'https://docs.example/guide?version=2#limits';
+  openEvidencePassage('not a url', 'Never a search');
+  assert.equal(workspace.pendingUrl, null);
+  openEvidencePassage(url, '… Retry-after,  in seconds … more');
+  assert.equal(workspace.pendingUrl, `${url}:~:text=Retry%2Dafter%2C%20in%20seconds`);
+  assert.equal(workspace.passage.text, '… Retry-after, in seconds … more');
+  openEvidencePassage(url, '[2026-01-07] Match this passage');
+  assert.equal(workspace.pendingUrl, `${url}:~:text=Match%20this%20passage`);
+  openInBrowser(url);
+  assert.equal(workspace.passage, null);
+  openEvidencePassage('http://localhost:9000/', 'No public highlight');
+  assert.equal(workspace.pendingUrl, 'http://localhost:9000/');
+  assert.equal(workspace.passage, null);
+  openEvidencePassage(url, 'Too short');
+  assert.equal(workspace.pendingUrl, url);
+  assert.equal(workspace.passage.text, 'Too short');
+  snapshot.value = { ...snapshot.value, sessionId: 'two' };
+  assert.equal(workspace.passage, null);
+  assert.equal(workspace.pendingUrl, null);
+});
+
 test('historical previews are offered but never opened during resume, even with auto-open enabled', async t => {
   const vite = await bridgeServer(t);
   const { trackPreviews, workspace } = await vite.ssrLoadModule('/src/workspace.ts');

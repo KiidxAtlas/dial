@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from "vue";
 import LoadingRows from "../LoadingRows.vue";
 import ErrorNotice from "../ErrorNotice.vue";
 import { showToast, snapshot } from "../../bridge";
-import { createIdentity, identities, refreshIdentities, setIdentityProject, type IdentitySummary } from "../../identities";
+import { createIdentity, identities, identityApi, importIdentity, refreshIdentities, setIdentityProject, type IdentitySummary } from "../../identities";
 import SGroup from "./SGroup.vue";
 import SRow from "./SRow.vue";
 
@@ -52,10 +52,45 @@ async function scope(item: IdentitySummary, project: string) {
     busy.value = null;
   }
 }
+
+async function importZip() {
+  if (busy.value) return;
+  busy.value = "import";
+  try {
+    const imported = await importIdentity();
+    if (imported) showToast(`Imported ${imported.def.name}`);
+  } catch (error) {
+    showToast(`Could not import Identity: ${error}`);
+  } finally {
+    busy.value = null;
+  }
+}
+
+async function exportZip(item: IdentitySummary) {
+  if (busy.value) return;
+  busy.value = item.id;
+  try {
+    if (await identityApi.export(item.id)) showToast(`Exported ${item.name}`);
+  } catch (error) {
+    showToast(`Could not export Identity: ${error}`);
+  } finally {
+    busy.value = null;
+  }
+}
 </script>
 
 <template>
   <SGroup title="All Identities">
+    <template #aside>
+      <button
+        type="button"
+        class="btn btn-secondary"
+        :disabled="busy !== null"
+        @click="importZip"
+      >
+        Import Identity…
+      </button>
+    </template>
     <ErrorNotice v-if="identities.listError" title="Could not load Identities" :error="identities.listError" @retry="refreshIdentities" />
     <LoadingRows v-else-if="!sorted.length && !identities.loaded" label="Loading Identities" />
     <div v-else-if="!sorted.length" class="s-empty">
@@ -73,6 +108,14 @@ async function scope(item: IdentitySummary, project: string) {
       :description="where(item)"
       :badge="item.project && item.project !== root ? { label: 'Other project', title: item.project } : null"
     >
+      <button
+        type="button"
+        class="btn btn-secondary"
+        :disabled="busy === item.id"
+        @click="exportZip(item)"
+      >
+        Export…
+      </button>
       <button
         v-if="item.project"
         type="button"

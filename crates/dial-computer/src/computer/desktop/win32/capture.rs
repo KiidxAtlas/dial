@@ -165,12 +165,9 @@ pub(super) fn windows() -> CoreResult<Vec<DesktopWindow>> {
 
 fn window_snapshots(focused_only: bool, limit: usize) -> CoreResult<Vec<DesktopWindow>> {
     let native = Window::all().map_err(|error| metadata_error("window enumeration", error))?;
-    let mut result = Vec::new();
+    let mut candidates = Vec::new();
     let mut seen = HashSet::new();
     for window in native {
-        if result.len() == limit {
-            break;
-        }
         if focused_only && !window.is_focused().unwrap_or(false) {
             continue;
         }
@@ -188,11 +185,17 @@ fn window_snapshots(focused_only: bool, limit: usize) -> CoreResult<Vec<DesktopW
         if descriptor.title.is_empty() && descriptor.app.is_empty() {
             continue;
         }
-        result.push(descriptor);
+        candidates.push(descriptor);
         if focused_only {
             break;
         }
     }
+    if focused_only {
+        candidates.truncate(limit);
+        return Ok(candidates);
+    }
+    let mut result = super::super::types::filter_auxiliary_untitled(candidates, None);
+    result.truncate(limit);
     Ok(result)
 }
 

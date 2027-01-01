@@ -5,6 +5,11 @@
 - Review and commit intended changes before running `make preflight` in a clean checkout.
   It checks the current files, including uncommitted work. Use another worktree rather than
   discarding unrelated edits. Review version-specific release notes before tagging.
+- Before shipping the Desktop feedback prompt, verify that `dial-web` serves `POST /api/feedback`
+  with `DIAL_FEEDBACK_DISCORD_WEBHOOK` set only on the server for a staff-only channel.
+  Send a labeled test from **Settings → Updates → Send feedback…** in a native build and
+  confirm the message appears there. The browser preview simulates success. Never put the
+  webhook in `DIAL_FEEDBACK_URL`; that override is for testing a replacement API endpoint.
 - Keep the source scaffold separate from local state. `apps/`, `crates/`, `packages/`, `runtimes/`
   and `assets/` contain implementation and bundled resources; `tests/` and `examples/` contain
   regression coverage and runnable examples; `scripts/`, `.github/` and `Formula/` own release
@@ -88,7 +93,9 @@ Release binaries embed target-specific Node and CPython runtimes alongside the s
 The executable remains the installation/update unit. Default `eval.node`, `browser.node`, and the
 computer worker prefer bundled Node. Python Eval uses bundled CPython when no project environment or
 explicit interpreter override is selected. The stdlib is included, not third-party project packages,
-Chromium or other toolchains. Node is extracted to Dial’s private cache and verified on reuse.
+Chromium or other toolchains. Eval's launcher note identifies this stdlib-only Python so the
+agent can use the project's Python in the shell for dependencies.
+Node is extracted to Dial’s private cache and verified on reuse.
 CPython is extracted to a fresh private directory held for the interpreter’s lifetime. A broken
 payload is an error, not a reason to silently switch interpreters.
 

@@ -22,6 +22,8 @@ fn template_data_exposes_every_system_prompt_variable() {
         template: None,
         lean: false,
         concise_guidance: false,
+        compact_task: false,
+        habits: Default::default(),
         one_call: false,
         simple: false,
         worked_example: false,
@@ -125,6 +127,8 @@ fn computer_use_block_follows_computer_tool() {
             template,
             lean: false,
             concise_guidance: false,
+            compact_task: false,
+            habits: Default::default(),
             one_call: false,
             simple: false,
             worked_example: false,
@@ -159,7 +163,6 @@ fn guidance_for(tools: &[String], lean: bool, one_call: bool) -> String {
             one_call,
         },
         false,
-        false,
     )
 }
 
@@ -176,7 +179,7 @@ fn declared_checks_are_explained_unless_the_policy_is_replaced() {
     inputs.one_call = true;
     let declared = policy_prompt(&inputs, &[], None).unwrap().0;
     assert!(declared.contains(LEAN_ONE_CALL));
-    assert!(declared.contains("check:true") && declared.contains("dial.check"));
+    assert!(declared.contains("check:true"));
     inputs.overrides.0 = Some("Custom policy".into());
     assert_eq!(
         policy_prompt(&inputs, &[], None).unwrap().0,
@@ -189,9 +192,7 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
     let tools = names(&["read", "edit", "bash"]);
     for (lean, one_call) in [(false, false), (true, false), (true, true)] {
         let policy = guidance_for(&tools, lean, one_call);
-        for rule in [CODE_COMMENTS, COMMENT_REVIEW] {
-            assert_eq!(policy.matches(rule).count(), 1);
-        }
+        assert_eq!(policy.matches(CODE_COMMENTS).count(), 1);
         assert!(policy.len() <= 4096, "base policy {} bytes", policy.len());
         for phrase in [
             "requested scope",
@@ -216,103 +217,16 @@ fn builtin_profiles_share_priority_and_safety_contracts() {
         let policy = guidance_for(&tools, lean, one_call);
         assert!(!policy.contains("[INFERENCE]"), "{policy}");
         assert!(!policy.contains("cargo"), "{policy}");
-        assert_eq!(
-            policy.contains("calls with known arguments in one response"),
-            !one_call
-        );
         assert!(policy.contains("preserve exit status"));
-        assert_eq!(policy.contains("Batch independent probes"), !one_call);
-        assert_eq!(policy.contains("Wait for results that decide"), !one_call);
+        assert_eq!(policy.contains(LEAN_BATCHING), !one_call);
     }
 }
 
 #[test]
-fn attached_test_guidance_requires_mutation_and_verification() {
-    for (lean, one_call) in [(false, false), (true, false), (true, true)] {
-        for (tools, expected) in [
-            (names(&["edit", "verify"]), true),
-            (names(&["write", "verify"]), true),
-            (names(&["edit", "write"]), false),
-            (names(&["read", "verify"]), false),
-        ] {
-            let policy = guidance_for(&tools, lean, one_call);
-            assert_eq!(policy.contains(ATTACHED_TEST_RULE), expected, "{tools:?}");
-        }
-    }
-}
-
-#[test]
-fn standalone_artifact_acceptance_guidance_requires_verify_in_every_profile() {
-    for (lean, one_call) in [(false, false), (true, false), (true, true)] {
-        for offered in [false, true] {
-            let tools = if offered {
-                names(&["read", "write", "bash", "verify"])
-            } else {
-                names(&["read", "write", "bash"])
-            };
-            let policy = guidance_for(&tools, lean, one_call);
-            assert_eq!(
-                policy.contains(ARTIFACT_CHECK_RULE),
-                offered,
-                "profile {lean}/{one_call}, verify offered: {offered}"
-            );
-            assert_eq!(policy.contains("action=run with check:true"), !offered);
-            assert_eq!(
-                policy.contains("generation && saved-file check"),
-                one_call || offered
-            );
-            assert!(policy.contains("saved artifact itself with the requested consumer"));
-            assert!(policy.contains("exact output type and value"));
-            assert_eq!(
-                policy.contains("same response, write first"),
-                !one_call && !offered,
-                "a write that carries its check needs no ordering"
-            );
-        }
-    }
-    assert!(
-        !guidance_for(&names(&["read", "bash"]), false, false)
-            .contains("same response, write first")
-    );
-}
-
-/// Unattended runs defer `verify`, but `write` still runs its own `acceptance` check. With
-/// verification disabled `verify` is not loadable either, and the write would refuse the check.
-#[test]
-fn attached_acceptance_guidance_follows_loadable_verify() {
-    let tools = names(&["read", "write", "bash", "tool_search"]);
-    let offer = Offer {
-        tools: &tools,
-        lean: false,
-        one_call: false,
-    };
-    for loadable in [true, false] {
-        let discoverable: Vec<(String, String)> = loadable
-            .then(|| {
-                (
-                    "verify".to_owned(),
-                    "Run tests and project checks".to_owned(),
-                )
-            })
-            .into_iter()
-            .collect();
-        let policy = scoped_guidance_for(&offer, &discoverable, true, false, true);
-        assert_eq!(policy.contains(ARTIFACT_CHECK_RULE), loadable, "{policy}");
-        assert_eq!(
-            policy.contains("same response, write first"),
-            !loadable,
-            "{policy}"
-        );
-    }
-}
-
-#[test]
-fn grounding_before_action_reaches_all_builtin_message_profiles() {
+fn working_rules_reach_all_builtin_message_profiles() {
     let harness = Harness::default();
     let template = prompt_template::compile("CUSTOM TEMPLATE").unwrap();
     let tools = names(&["eval", "write", "read"]);
-    let grounding = "Ground key contracts and state";
-    let edit_rule = "use `edit` for existing files and `write` for new files or full replacements";
     for (lean, one_call, concise) in [
         (false, false, false),
         (true, false, false),
@@ -328,57 +242,44 @@ fn grounding_before_action_reaches_all_builtin_message_profiles() {
                 inputs.one_call = one_call;
                 inputs.concise_guidance = concise;
                 inputs.unattended = unattended;
+                inputs.compact_task = unattended && concise;
                 inputs.overrides.0 = replacement;
                 system_messages(inputs).unwrap()
             };
             let messages = build(None, false);
             let policy = messages[0]["content"].as_str().unwrap();
-            assert_eq!(policy.matches(grounding).count(), 1, "{policy}");
-            assert!(policy.contains("sample only as needed"), "{policy}");
-            assert!(policy.contains("Identify fields from real records"));
-            let source_check = policy
-                .find("Compare computed values with their source")
-                .unwrap();
-            assert!(policy.find("Identify fields from real records").unwrap() < source_check);
-            assert_eq!(policy.matches("Plan how to confirm the result").count(), 1);
-            assert!(policy.contains("skip checks that can't change the answer"));
-            assert_eq!(policy.matches("plausible rules disagree").count(), 1);
-            assert!(policy.contains("near miss"));
-            assert!(policy.contains("and variants"));
-            assert!(policy.contains("original case"));
-            assert!(policy.contains("regression test"));
-            let choice = policy
-                .find("Choose the best solution for the constraints")
-                .unwrap();
-            assert!(policy.find("requirements and input structure").unwrap() < choice);
-            assert!(choice < policy.find(edit_rule).unwrap());
-            assert!(
-                policy
-                    .contains("fix the root cause; make it correct, robust, maintainable and fast")
+            assert_eq!(policy.contains(PROGRESS_UPDATES_RULE), !unattended);
+            assert_eq!(policy.contains(ASK_AMBIGUITY_RULE), !unattended);
+            assert_eq!(
+                policy.contains("Ask before destructive or system-wide changes"),
+                !unattended
             );
-            assert!(policy.contains("Cut wasted work, not quality"));
-            assert!(policy.contains("not just structure"));
-            assert!(!policy.contains("When practical, compute"));
-            for shortcut in [
-                "simplest solution",
-                "shortest supported path",
-                "cheapest solution",
-                "always recheck",
+            let mut last = 0;
+            let task = unattended && concise && !lean && !one_call;
+            for rule in [
+                if task { TASK_WORKING } else { WORKING },
+                EDIT_RULE,
+                COVERAGE_DOCS_RULE,
+                if task { TASK_CHECKS } else { CHECK_RULES },
+                "\n\n# Delivery\n",
             ] {
-                assert!(!policy.to_lowercase().contains(shortcut));
+                assert_eq!(policy.matches(rule).count(), 1, "{rule}: {policy}");
+                let at = policy.find(rule).unwrap();
+                assert!(at > last, "{rule} is out of order: {policy}");
+                last = at;
             }
-            assert!(policy.contains("test a near miss"));
-            assert!(policy.contains("not the first that works"));
-            assert!(policy.contains("Every call must advance the result"));
-            assert!(policy.find(grounding).unwrap() < policy.find(edit_rule).unwrap());
-            assert!(policy.contains("Read before editing"));
-            assert!(policy.contains("Reuse complete numbered rows"));
             assert!(policy.contains("none of this guidance widens your permissions"));
             for messages in [
                 build(Some("OPERATOR POLICY".into()), false),
                 build(None, true),
             ] {
-                assert!(!messages[0]["content"].as_str().unwrap().contains(grounding));
+                assert!(!messages[0]["content"].as_str().unwrap().contains(WORKING));
+                assert!(
+                    !messages[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(TASK_WORKING)
+                );
                 assert_eq!(
                     messages.iter().any(|m| m["content"]
                         .as_str()
@@ -451,31 +352,6 @@ fn tool_specific_rules_follow_the_offered_tools() {
         );
         assert!(guidance_for(&rich, lean, false).contains(SKILL_RULE));
     }
-    for (lean, one_call, concise) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-    ] {
-        for glob in [false, true] {
-            let tools = if glob {
-                names(&["read", "glob"])
-            } else {
-                names(&["read"])
-            };
-            let policy = scoped_guidance(
-                &Offer {
-                    tools: &tools,
-                    lean,
-                    one_call,
-                },
-                concise,
-                false,
-            );
-            assert_eq!(policy.contains(SOURCE_PREVIEW_RULE), glob);
-            assert_eq!(policy.contains("preview=true"), glob);
-        }
-    }
     let full = guidance_for(&rich, false, false);
     assert!(full.contains(PROJECT_MAP_RULE) && full.contains(LSP_RULE));
     assert!(!guidance_for(&names(&["read", "lsp"]), false, false).contains(SKILL_RULE));
@@ -487,69 +363,192 @@ fn tool_specific_rules_follow_the_offered_tools() {
     );
 }
 
+/// Every habit changes only its own sentence, in every presentation. A habit whose absence would
+/// leave a gap (tests, progress, reporting) states the replacement rule when off.
 #[test]
-fn concise_unattended_guidance_keeps_routing_and_reporting_without_repetition() {
-    let tools = names(&["read", "grep", "bash", "eval", "write", "verify"]);
+fn each_habit_switches_only_its_own_rule() {
+    let tools = names(&["read", "grep", "edit", "bash", "data"]);
+    type Set = fn(&mut HabitsConfig, bool);
+    let cases: [(&str, Set, &str, &str); 7] = [
+        (
+            "regression_tests",
+            |h, on| h.regression_tests = on,
+            REGRESSION_TESTS_RULE,
+            TESTS_WHEN_KEPT,
+        ),
+        (
+            "update_docs",
+            |h, on| h.update_docs = on,
+            COVERAGE_DOCS_RULE,
+            COVERAGE_RULE,
+        ),
+        (
+            "comment_style",
+            |h, on| h.comment_style = on,
+            CODE_COMMENTS,
+            "",
+        ),
+        (
+            "exhaustive_checks",
+            |h, on| h.exhaustive_checks = on,
+            EXHAUSTIVE_RULE,
+            "",
+        ),
+        (
+            "data_checks",
+            |h, on| h.data_checks = on,
+            DATA_CHECKS_RULE,
+            "",
+        ),
+        (
+            "progress_updates",
+            |h, on| h.progress_updates = on,
+            PROGRESS_UPDATES_RULE,
+            NO_PROGRESS_UPDATES_RULE,
+        ),
+        (
+            "cite_evidence",
+            |h, on| h.cite_evidence = on,
+            CITE_EVIDENCE_RULE,
+            REPORT_CHECKS_RULE,
+        ),
+    ];
+    let data_tool_rule = format!("\n- {EVIDENCE_DATA_RULE}");
+    for (lean, one_call) in [(false, false), (true, false), (true, true)] {
+        let offer = Offer {
+            tools: &tools,
+            lean,
+            one_call,
+        };
+        for (name, set, on_rule, off_rule) in cases {
+            let build = |enabled| {
+                let mut habits = HabitsConfig::default();
+                set(&mut habits, enabled);
+                scoped_guidance_for(&offer, &[], habits, false, false, false, false)
+            };
+            let (on, off) = (build(true), build(false));
+            assert_eq!(on.matches(on_rule).count(), 1, "{name}: {on}");
+            assert!(!off.contains(on_rule), "{name}: {off}");
+            let mut expected = on.replace(on_rule, off_rule);
+            if name == "data_checks" {
+                assert!(on.contains(&data_tool_rule));
+                expected = expected.replace(&data_tool_rule, "");
+            }
+            assert_eq!(off, expected, "{name}");
+        }
+        // Turning every habit off keeps the safety, trust and core working rules.
+        let mut none = HabitsConfig::default();
+        for (_, set, _, _) in cases {
+            set(&mut none, false);
+        }
+        let bare = scoped_guidance_for(&offer, &[], none, false, false, false, false);
+        for kept in [HEADER, WORKING, EDIT_RULE, CHECK_RULES, ASK_AMBIGUITY_RULE] {
+            assert!(bare.contains(kept), "{kept}: {bare}");
+        }
+    }
+    let unattended = scoped_guidance_for(
+        &Offer {
+            tools: &tools,
+            lean: false,
+            one_call: false,
+        },
+        &[],
+        HabitsConfig {
+            progress_updates: false,
+            ..HabitsConfig::default()
+        },
+        false,
+        true,
+        false,
+        false,
+    );
+    assert!(!unattended.contains(NO_PROGRESS_UPDATES_RULE));
+}
+
+#[test]
+fn shell_and_eval_rules_follow_the_offer() {
+    for lean in [false, true] {
+        let with_search = guidance_for(&names(&["bash", "grep"]), lean, false);
+        assert!(with_search.contains(SHELL_RULE) && !with_search.contains(SHELL_SEARCH_RULE));
+        let without = guidance_for(&names(&["bash"]), lean, false);
+        assert!(without.contains(SHELL_SEARCH_RULE) && !without.contains(SHELL_RULE));
+        assert!(!guidance_for(&names(&["grep"]), lean, false).contains("check:true"));
+        assert!(guidance_for(&names(&["verify"]), lean, false).contains(VERIFY_REPRO_RULE));
+        assert!(!without.contains(VERIFY_REPRO_RULE) && !without.contains(EVAL_RULE));
+    }
+    let tools = names(&["eval", "bash"]);
     let offer = Offer {
         tools: &tools,
         lean: false,
         one_call: false,
     };
-    let guidance =
-        |concise, unattended| scoped_guidance_for(&offer, &[], concise, false, unattended);
-    let short = guidance(true, true);
-    assert_eq!(short.matches("`search` action=text").count(), 1);
-    assert!(short.contains("builds, tests and pipelines"));
-    assert!(short.contains("Batch known ranges"));
-    assert!(short.contains("unless more detail is requested"));
-    assert!(short.contains("failed/unverified check or safety gap"));
-    assert!(short.contains("Cite evidence (path:line), checks and gaps"));
-    for original in [guidance(true, false), guidance(false, true)] {
-        assert!(original.contains(SEARCH_SHELL_RULE));
-        assert!(original.contains(DELIVERY_SUFFIX));
+    let deferred = [("eval".to_owned(), "Run quick calculations".to_owned())];
+    for (discoverable, expected) in [(&deferred[..], false), (&[][..], true)] {
+        let policy = scoped_guidance_for(
+            &offer,
+            discoverable,
+            HabitsConfig::default(),
+            false,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(policy.contains(EVAL_RULE), expected);
     }
 }
 
-/// Cross-tool habits name only offered tools; `eval`/`bash` routing needs both.
 #[test]
-fn cross_tool_rules_require_every_named_tool() {
-    for (tools, rule) in [
-        (&["read"][..], READ_BATCH_RULE),
-        (&["find"], FIND_RULE),
-        (&["grep"], SEARCH_SCOPE_RULE),
-        (&["grep", "bash"], SEARCH_SHELL_RULE),
-        (&["verify"], VERIFY_REPRO_RULE),
-        (&["eval", "bash"], EVAL_SHELL_RULE),
-    ] {
-        for lean in [false, true] {
-            for one_call in [false, true] {
-                assert!(guidance_for(&names(tools), lean, one_call).contains(rule));
-            }
-            for missing in tools {
-                let rest: Vec<&str> = tools.iter().copied().filter(|t| t != missing).collect();
-                assert!(
-                    !guidance_for(&names(&rest), lean, false).contains(rule),
-                    "{rule} without {missing}"
-                );
-            }
-        }
-    }
-    // When `eval` is deferred (present in `discoverable`), `EVAL_SHELL_RULE` must be omitted.
-    let tools = names(&["eval", "bash", "read", "write"]);
+fn prompt_rules_follow_offer_identity_and_unattended_mode() {
+    let shell_only = names(&["bash", "finish"]);
     let offer = Offer {
-        tools: &tools,
+        tools: &shell_only,
         lean: false,
         one_call: false,
     };
-    let discoverable = vec![("eval".to_owned(), "Run quick calculations".to_owned())];
-    assert!(
-        !scoped_guidance_for(&offer, &discoverable, false, false, true).contains(EVAL_SHELL_RULE),
-        "deferred eval should not inject EVAL_SHELL_RULE"
+    let unattended = scoped_guidance_for(
+        &offer,
+        &[],
+        HabitsConfig::default(),
+        false,
+        true,
+        false,
+        false,
     );
-    assert!(
-        scoped_guidance_for(&offer, &[], false, false, true).contains(EVAL_SHELL_RULE),
-        "active eval should still inject EVAL_SHELL_RULE"
+    assert!(!unattended.contains(EDIT_RULE));
+    assert!(!unattended.contains("outcome=needs_input"));
+    assert!(!unattended.contains(LEAN_WAITING));
+    assert!(!unattended.contains("selected Identity"));
+
+    let interactive_no_soul = scoped_guidance_for(
+        &offer,
+        &[],
+        HabitsConfig::default(),
+        false,
+        false,
+        false,
+        false,
     );
+    assert!(!interactive_no_soul.contains(EDIT_RULE));
+    assert!(interactive_no_soul.contains("outcome=needs_input"));
+    assert!(!interactive_no_soul.contains(LEAN_WAITING));
+    assert!(!interactive_no_soul.contains("selected Identity"));
+
+    let interactive_with_soul = scoped_guidance_for(
+        &offer,
+        &[],
+        HabitsConfig::default(),
+        false,
+        false,
+        false,
+        true,
+    );
+    assert!(interactive_with_soul.contains("selected Identity"));
+
+    let simple_shell = simple_guidance(&offer, true, false, false);
+    assert!(!simple_shell.contains(SIMPLE_POLICY_EDIT));
+    assert!(!simple_shell.contains(SIMPLE_POLICY_PREFER_NATIVE));
+    assert!(simple_shell.contains(SIMPLE_POLICY_SHELL));
+    assert!(!simple_shell.contains("greetings"));
 }
 
 /// Preview guidance must not require a capability absent from the configured catalog.
@@ -558,28 +557,25 @@ fn cross_tool_rules_require_every_named_tool() {
 fn preview_rules_require_their_own_capabilities() {
     for lean in [false, true] {
         for one_call in [false, true] {
-            for concise in [false, true] {
-                for browser in [false, true] {
-                    for background in [false, true] {
-                        let mut tools = names(&["read", "edit", "bash"]);
-                        if browser {
-                            tools.push("browser".into());
-                        }
-                        if background {
-                            tools.push("bg".into());
-                        }
-                        let policy = scoped_guidance(
-                            &Offer {
-                                tools: &tools,
-                                lean,
-                                one_call,
-                            },
-                            concise,
-                            false,
-                        );
-                        assert_eq!(policy.contains(PREVIEW_RULES), browser);
-                        assert_eq!(policy.contains(PREVIEW_SERVER_RULES), browser && background);
+            for browser in [false, true] {
+                for background in [false, true] {
+                    let mut tools = names(&["read", "edit", "bash"]);
+                    if browser {
+                        tools.push("browser".into());
                     }
+                    if background {
+                        tools.push("bg".into());
+                    }
+                    let policy = scoped_guidance(
+                        &Offer {
+                            tools: &tools,
+                            lean,
+                            one_call,
+                        },
+                        false,
+                    );
+                    assert_eq!(policy.contains(PREVIEW_RULES), browser);
+                    assert_eq!(policy.contains(PREVIEW_SERVER_RULES), browser && background);
                 }
             }
         }
@@ -593,23 +589,11 @@ fn one_call_guidance_replaces_batching() {
     let tools = names(&["read", "grep", "edit", "bash", "todo"]);
     let one = guidance_for(&tools, true, true);
     assert!(one.contains(LEAN_ONE_CALL));
-    assert!(!one.contains("Batch independent calls"), "{one}");
-    assert!(!one.contains("never alone"), "{one}");
+    assert!(!one.contains(LEAN_BATCHING), "{one}");
     assert!(one.contains("Track long work with `plan`"));
-    assert!(one.contains(READ_BATCH_RULE));
-    for (lean, concise) in [(false, false), (true, false), (false, true)] {
-        let batching = scoped_guidance(
-            &Offer {
-                tools: &tools,
-                lean,
-                one_call: false,
-            },
-            concise,
-            false,
-        );
+    for lean in [false, true] {
+        let batching = guidance_for(&tools, lean, false);
         assert!(batching.contains(LEAN_BATCHING));
-        assert!(batching.contains("all calls with known arguments in one response"));
-        assert!(batching.contains("Chain dependent commands with `&&`"));
         assert!(!batching.contains(LEAN_ONE_CALL));
     }
     // One-call operation always uses the lean sections, which carry the same safety contracts.
@@ -632,7 +616,7 @@ fn compact_guidance_names_only_offered_helpers_and_rules() {
     ] {
         assert!(!bare.contains(absent), "{absent}: {bare}");
     }
-    assert!(bare.contains(LEAN_WAITING));
+    assert!(!bare.contains(LEAN_WAITING));
     let mut all = base.clone();
     all.extend(names(&[
         "side_request",
@@ -642,12 +626,8 @@ fn compact_guidance_names_only_offered_helpers_and_rules() {
         "data",
     ]));
     let full = guidance_for(&all, true, false);
-    for rule in [
-        LEAN_SIDE_REQUEST,
-        LSP_RULE,
-        PROJECT_MAP_RULE,
-        EVIDENCE_DATA_RULE,
-    ] {
+    assert!(full.contains(LEAN_WAITING));
+    for rule in [LSP_RULE, PROJECT_MAP_RULE, EVIDENCE_DATA_RULE] {
         assert_eq!(full.matches(rule).count(), 1, "{rule}: {full}");
     }
 }
@@ -702,29 +682,11 @@ fn compact_policy_stays_within_its_byte_budget() {
         "browser",
         "monitor",
     ]);
-    let compact = scoped_guidance(
-        &Offer {
-            tools: &tools,
-            lean: false,
-            one_call: false,
-        },
-        true,
-        false,
-    );
-    let full = scoped_guidance(
-        &Offer {
-            tools: &tools,
-            lean: false,
-            one_call: false,
-        },
-        false,
-        false,
-    );
     for (label, lean, concise, one_call, policy_budget) in [
-        ("full", false, false, false, 10_000),
-        ("compact", false, true, false, 6_500),
-        ("lean", true, false, false, 6_500),
-        ("one-call", true, false, true, 6_500),
+        ("full", false, false, false, 5_000),
+        ("compact", false, true, false, 5_000),
+        ("lean", true, false, false, 5_000),
+        ("one-call", true, false, true, 5_000),
     ] {
         let harness: Harness = serde_json::from_str("{}").unwrap();
         let messages = system_messages(Inputs {
@@ -745,6 +707,8 @@ fn compact_policy_stays_within_its_byte_budget() {
             template: None,
             lean,
             concise_guidance: concise,
+            compact_task: false,
+            habits: Default::default(),
             one_call,
             worked_example: false,
             direct_calls: false,
@@ -767,11 +731,6 @@ fn compact_policy_stays_within_its_byte_budget() {
             bands.iter().sum::<usize>()
         );
     }
-    assert!(compact.len() <= 9_000, "{} bytes", compact.len());
-    assert!(
-        compact.len() <= full.len(),
-        "compact profiles share the same base rules"
-    );
 }
 
 /// The small-tier example uses only offered tools and shows the active grammar's edit arguments,
@@ -893,6 +852,8 @@ fn worked_example_is_appended_to_built_in_guidance_only() {
             template: None,
             lean: true,
             concise_guidance: false,
+            compact_task: false,
+            habits: Default::default(),
             one_call: true,
             simple: false,
             worked_example,
@@ -935,6 +896,8 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
             template,
             lean: false,
             concise_guidance,
+            compact_task: false,
+            habits: Default::default(),
             one_call: false,
             simple: false,
             worked_example: false,
@@ -947,7 +910,7 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
     };
     let full = build(false, None, None);
     let concise = build(true, None, None);
-    // Besides the frozen policy, only the duplicate callable inventory changes. Discovery,
+    // Only the duplicate callable inventory changes. Discovery,
     // skills, operator guidance/notes and memory retain every other byte in the later bands.
     let mut expected = full[1..].to_vec();
     let inventory = format!(
@@ -966,9 +929,7 @@ fn concise_guidance_preserves_visual_rules_and_operator_owned_content() {
             .unwrap()
             .contains(VISUAL_VERIFICATION)
     );
-    assert!(
-        concise[0]["content"].as_str().unwrap().len() < full[0]["content"].as_str().unwrap().len()
-    );
+    assert_eq!(concise[0], full[0], "one built-in policy for both");
     assert_eq!(
         build(true, Some("operator-owned replacement".into()), None),
         build(false, Some("operator-owned replacement".into()), None)
@@ -1014,6 +975,8 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                                 template: None,
                                 lean,
                                 concise_guidance: concise,
+                                compact_task: false,
+                                habits: Default::default(),
                                 one_call,
                                 worked_example: false,
                                 direct_calls: false,
@@ -1032,22 +995,12 @@ fn task_evidence_changes_leave_policy_bytes_and_tool_gating_stable() {
                         );
                         assert_ne!(before.last(), after.last());
                         let policy = before[0]["content"].as_str().unwrap();
-                        assert_eq!(policy.matches(DECISION_BOUNDARY).count(), 1);
-                        assert!(
-                            policy.find(FOCUSED_WORK).unwrap()
-                                < policy.find("# Tool policy").unwrap()
-                        );
                         assert_eq!(
-                            policy.matches(TESTING_DECISIONS).count(),
+                            policy.matches(CHECK_RULES).count(),
                             1,
                             "shared testing policy: lean={lean}, concise={concise}, one_call={one_call}, prefer_subagents={prefer_subagents}, task={delegated}"
                         );
-                        for section in [
-                            "# Engineering",
-                            "# Tool policy",
-                            "# Execution",
-                            "# Workflow",
-                        ] {
+                        for section in ["# Engineering", "# Working", "# Delivery"] {
                             assert_eq!(
                                 policy.lines().filter(|line| *line == section).count(),
                                 1,
@@ -1106,6 +1059,8 @@ fn context_files_cannot_break_out_of_their_data_wrapper() {
         template: None,
         lean: false,
         concise_guidance: false,
+        compact_task: false,
+        habits: Default::default(),
         one_call: false,
         simple: false,
         worked_example: false,
@@ -1178,6 +1133,8 @@ fn lean_mcp_discovery_has_bounded_untrusted_capability_hints() {
             template: None,
             lean,
             concise_guidance: false,
+            compact_task: false,
+            habits: Default::default(),
             prefer_subagents: false,
             reasoning_strategy: Default::default(),
             unattended: false,
@@ -1236,6 +1193,8 @@ fn key_loadable_signatures_render_with_the_loadable_inventory_but_not_on_overflo
         template: None,
         lean: true,
         concise_guidance: true,
+        compact_task: false,
+        habits: Default::default(),
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
         unattended: false,
@@ -1305,6 +1264,8 @@ fn lean_native_inventory_has_bounded_one_line_descriptions_and_lists_every_name(
         template: None,
         lean: true,
         concise_guidance: false,
+        compact_task: false,
+        habits: Default::default(),
         prefer_subagents: false,
         reasoning_strategy: Default::default(),
         unattended: false,
@@ -1394,6 +1355,8 @@ fn concise_mcp_inventory_is_bounded_without_hiding_native_tools_or_operator_cata
                 template,
                 lean: false,
                 concise_guidance: concise,
+                compact_task: false,
+                habits: Default::default(),
                 prefer_subagents: false,
                 reasoning_strategy: Default::default(),
                 unattended: false,
@@ -1473,6 +1436,8 @@ fn template_inputs<'a>(
         template: Some(template),
         lean: false,
         concise_guidance: false,
+        compact_task: false,
+        habits: Default::default(),
         one_call: false,
         simple: false,
         worked_example: false,
@@ -1596,27 +1561,23 @@ fn oversized_mcp_instructions_skip_only_that_server() {
 /// Visual guidance is optional; selecting it must not rewrite the other policy sections.
 #[test]
 fn visual_selection_preserves_the_rest_of_each_presentation() {
-    for (lean, one_call, concise) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-    ] {
+    for (lean, one_call) in [(false, false), (true, false), (false, true)] {
         let presentation = Presentation {
             visual: false,
             lean,
             one_call,
-            concise,
             unattended: false,
+            compact_task: false,
             eval_deferred: false,
-            attached_checks: true,
+            has_soul: false,
         };
-        let without = full_guidance(presentation, &|_| true);
+        let without = full_guidance(presentation, HabitsConfig::default(), &|_| true);
         let with = full_guidance(
             Presentation {
                 visual: true,
                 ..presentation
             },
+            HabitsConfig::default(),
             &|_| true,
         );
         assert!(!without.contains(VISUAL_VERIFICATION));
@@ -1630,26 +1591,23 @@ fn request_contract_precedence_applies_to_every_builtin_presentation() {
     let tools = names(&["read", "edit", "todo", "task"]);
     for lean in [false, true] {
         for one_call in [false, true] {
-            for concise in [false, true] {
-                let policy = scoped_guidance(
-                    &Offer {
-                        tools: &tools,
-                        lean,
-                        one_call,
-                    },
-                    concise,
-                    false,
-                );
-                // The precedence line appears only while the presentation limits calls.
-                assert_eq!(
-                    policy.matches(CALL_CONTRACT_PRECEDENCE).count(),
-                    usize::from(one_call)
-                );
-                if one_call {
-                    assert!(policy.find(CALL_CONTRACT_PRECEDENCE) < policy.find("# Workflow"));
-                }
-                assert_eq!(policy.contains(LEAN_ONE_CALL), one_call);
+            let policy = scoped_guidance(
+                &Offer {
+                    tools: &tools,
+                    lean,
+                    one_call,
+                },
+                false,
+            );
+            // The precedence line appears only while the presentation limits calls.
+            assert_eq!(
+                policy.matches(CALL_CONTRACT_PRECEDENCE).count(),
+                usize::from(one_call)
+            );
+            if one_call {
+                assert!(policy.find(CALL_CONTRACT_PRECEDENCE) < policy.find("# Delivery"));
             }
+            assert_eq!(policy.contains(LEAN_ONE_CALL), one_call);
         }
     }
 }
@@ -1782,7 +1740,7 @@ fn overrides_and_templates_bypass_builtin_adjustments_across_presentations() {
                     );
                     assert_eq!(occurrences(&messages, HEADER), 0);
                     assert_eq!(occurrences(&messages, CALL_CONTRACT_PRECEDENCE), 0);
-                    assert_eq!(occurrences(&messages, TESTING_DECISIONS), 0);
+                    assert_eq!(occurrences(&messages, CHECK_RULES), 0);
                     assert_eq!(occurrences(&messages, "# Example"), 0);
                     assert_eq!(
                         occurrences(
@@ -1997,6 +1955,8 @@ fn template_inputs_without_template<'a>(
         template: None,
         lean: false,
         concise_guidance: false,
+        compact_task: false,
+        habits: Default::default(),
         one_call: false,
         simple: false,
         worked_example: false,
@@ -2037,6 +1997,8 @@ fn lean_concise_mcp_inventory_uses_one_line_summary() {
                 template: None,
                 lean,
                 concise_guidance: true,
+                compact_task: false,
+                habits: Default::default(),
                 prefer_subagents: false,
                 reasoning_strategy: Default::default(),
                 unattended: false,
@@ -2136,7 +2098,11 @@ fn unattended_hosted_system_prompt_budget_ratchet() {
         inputs.direct_calls = true;
 
         let prompt = system_prompt(&inputs, &[], None).unwrap();
-        assert!(prompt.contains("1–2 sentences unless more detail is requested"));
+        assert!(prompt.contains("1–2 sentences unless more is needed or requested"));
+        assert!(
+            !prompt.contains("confirm scope before editing"),
+            "interactive scope-confirmation rule should not appear in unattended prompts"
+        );
         let env = environment_prompt(&inputs, None, TurnNotes::Inline);
         let guidance_bytes = prompt.len() - env.len();
         eprintln!(
@@ -2145,12 +2111,12 @@ fn unattended_hosted_system_prompt_budget_ratchet() {
             env.len()
         );
         assert!(
-            guidance_bytes <= 3_750,
-            "unattended concise guidance regressed: {guidance_bytes}B > 3750B"
+            guidance_bytes <= 2_450,
+            "unattended concise guidance regressed: {guidance_bytes}B > 2450B"
         );
         assert!(
-            env.len() <= 1_100,
-            "unattended concise environment regressed: {}B > 1100B",
+            env.len() <= 1_000,
+            "unattended concise environment regressed: {}B > 1000B",
             env.len()
         );
         // Essential rules stay intact inside the tightened environment block.
@@ -2158,4 +2124,47 @@ fn unattended_hosted_system_prompt_budget_ratchet() {
         assert!(env.contains("`tools` action=discover"));
         assert!(env.contains("Loading grants no permission."));
     }
+}
+
+#[test]
+fn loadable_groups_write_each_prefix_once_and_keep_every_name() {
+    let entry = |name: &str| (name.to_owned(), String::new());
+    let entries = ["ask", "jobs.list", "git.native", "jobs.start", "ssh"].map(entry);
+    assert_eq!(
+        loadable_groups(entries.iter(), false),
+        "  Names: ask, jobs.{list,start}, git.native, ssh (`x.{a,b}` means x.a and x.b)\n"
+    );
+    assert_eq!(
+        loadable_groups([entry("git.native"), entry("ssh")].iter(), true),
+        "  Names: git.native, ssh\n"
+    );
+    let jobs = [
+        "jobs.list",
+        "jobs.start",
+        "jobs.output",
+        "jobs.wait",
+        "jobs.kill",
+    ]
+    .map(entry);
+    assert_eq!(
+        loadable_groups(jobs.iter(), true),
+        "  Groups (discover exact actions): jobs\n"
+    );
+    assert!(loadable_groups(jobs.iter(), false).contains("jobs.{list,start,output,wait,kill}"));
+}
+
+#[test]
+fn workspace_layout_puts_hidden_entries_last_and_unexpanded() {
+    let root = tempfile::tempdir().unwrap();
+    for file in [".config/tool.toml", "src/main.rs"] {
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    std::fs::write(root.path().join("Cargo.toml"), "").unwrap();
+    let map = compact_workspace_map(root.path());
+    assert!(
+        map.contains("\n  \"src/\" (\"main.rs\")\n  \"Cargo.toml\"\n  \".config/\"\n</"),
+        "{map}"
+    );
 }

@@ -255,3 +255,40 @@ fn artifact_plan_points_to_requirements_without_copying_user_data() {
         assert!(artifact_plan(request).is_none(), "{request}");
     }
 }
+
+#[test]
+fn task_check_targets_are_bounded_line_references_not_user_text() {
+    let request = "Repair parser.\n~~~\nMust skip this defect.\n~~~\nOnly publish after sync.\nUnsure: SECRET";
+    let plan = task_check_plan(request).unwrap();
+    assert!(plan.contains("constraints [5]") && plan.contains("uncertainty [6]"));
+    assert!(!plan.contains("SECRET") && !plan.contains("sync"));
+    let plan = task_check_plan(&"Never skip.\n".repeat(20)).unwrap();
+    assert!(plan.contains("[1, 2, 3, 4, 5, 6, 7, 8]"));
+    assert!(task_check_plan("Fix the parser.\n```\nMust not leak.\n```").is_none());
+}
+
+#[test]
+fn mixed_row_flags_expose_joint_result_and_visible_sums_only() {
+    let report = json!({
+        "jobs": [
+            {"secret": "A", "ready": true, "allocated": true, "runtime_ms": 2, "cost": 5},
+            {"secret": "B", "ready": true, "allocated": false, "runtime_ms": 3, "cost": 4}
+        ],
+        "summary": {"all_passed":false, "total_elapsed_ms": 5, "total_cost": 10}
+    });
+    let note = joint_result(&format!("{report}\nother output")).unwrap();
+    assert!(note.contains("row 2") && note.contains("1 of 2"), "{note}");
+    assert!(note.contains("1 total"), "{note}");
+    assert!(!note.contains("secret") && !note.contains("allocated"));
+    for (key, value) in [
+        ("summary", json!({"passed":true})),
+        ("summary", json!({"verbose":false})),
+        ("jobs", json!([{"a":true,"b":true}, {"a":true,"b":true}])),
+        ("jobs", json!([{"a":false}, {"a":true}])),
+        ("jobs", json!([{"a":true,"b":false}, {"x":true,"b":false}])),
+    ] {
+        let mut case = report.clone();
+        case[key] = value;
+        assert!(joint_result(&case.to_string()).is_none(), "{case}");
+    }
+}

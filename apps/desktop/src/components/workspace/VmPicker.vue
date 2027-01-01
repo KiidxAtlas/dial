@@ -84,7 +84,7 @@ function onGrant(e: Event) {
           <li><strong>VirtualBox:</strong> install VirtualBox so <code>VBoxManage</code> is available and its Python SDK works.</li>
           <li><strong>VMware:</strong> enable the VM's VNC console, listening on loopback (127.0.0.1).</li>
         </ul>
-        <button type="button" class="link" @click="openExternal(VM_DOCS_URL)">How Dial finds virtual machines</button>
+        <button type="button" class="s-link docs" @click="openExternal(VM_DOCS_URL)">How Dial finds virtual machines</button>
       </div>
       <fieldset v-for="group in groups" :key="`${group.value}:${syncKey}`" class="group" :disabled="locked || loading">
         <legend>{{ group.label }}</legend>
@@ -152,7 +152,7 @@ function onGrant(e: Event) {
           </li>
         </ul>
       </div>
-      <button type="button" class="link" @click="openExternal(VM_DOCS_URL)">Setup guide for VirtualBox and VMware</button>
+      <button type="button" class="s-link docs" @click="openExternal(VM_DOCS_URL)">Setup guide for VirtualBox and VMware</button>
     </details>
   </section>
 </template>
@@ -255,15 +255,8 @@ function onGrant(e: Event) {
 .tips {
   padding-left: var(--space-lg);
 }
-.link {
+.docs {
   align-self: flex-start;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--accent);
-  font-size: var(--text-sm);
-  cursor: pointer;
-  text-decoration: underline;
 }
 .notices {
   margin: 0;

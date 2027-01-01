@@ -4,6 +4,77 @@ Benchmark suites, efficiency measurement, workflow regression checks, configurat
 
 For the proposed sequence of repair, advice and cache experiments and their rollout criteria, see the [coding harness roadmap](harness-roadmap.md).
 
+## Web-grounded coding: `web_grounded.py`
+
+Compare **no web**, **conventional search** (DuckDuckGo, quick intent), **contextual Exa**
+(docs/code/debug intent) and **contextual Exa with explicit local verification**. This is a
+workflow comparison, not an isolated ranking of search engines. All arms may run tests; only
+the last must demonstrate a passing local behavior check on the final change. Search is optional
+outside the smoke probe. No-web disables network in Dial's sandbox settings and removes the web
+integrations. The other policies use a fixed provider and prompt; off-policy `web_search` calls
+invalidate the trial. Check traces for other network paths before accepting a comparison.
+
+The seven short Python tasks cover strict `map` and new `fnmatch` docs, a `distutils` migration,
+explaining a `pathlib` upstream change, stale asyncio advice, conflicting argparse color guidance,
+and a fully specified local invoice regression as a no-search control. These are fixed 3.14
+targets, not a rolling freshness test. Only describe them as post-cutoff for a model with a
+documented earlier cutoff, and record that cutoff and the run date with any published result.
+
+Run on macOS or Linux with CPython 3.14, a **rebuilt** `dial` from this checkout on PATH,
+a signed-in Anthropic subscription in `~/.dial` and an Exa key saved there in Web Search
+settings. A nonblank `EXA_API_KEY` overrides the saved key. Otherwise the runner checks
+`auth_providers` metadata and sets `DIAL_BENCH_SHARED_EXA=1` only for the two Exa arms.
+Dial itself resolves the Exa endpoint from the shared subscription directory; the runner
+does not export or copy the saved key. A saved entry does not establish validity. Repeat
+smoke if the credential source changes.
+
+**Live commands spend quota and execute untrusted generated code with `--yes`.** Trials use
+Dial's Dev sandbox; the independent Python verifier requires `sandbox-exec` on macOS or
+`/usr/bin/bwrap` with usable namespaces on Linux. Still use a disposable isolated host
+without unrelated secrets: Dev allows broad reads and online arms allow network access.
+Choose new private directories outside any checkout. Offline tests need no keys or network.
+
+```sh
+python3.14 -m unittest discover -s examples/benchmarks -p 'test_web_grounded.py'
+bench=examples/benchmarks/web_grounded.py
+python3.14 "$bench" smoke ~/web-smoke --model "$MODEL" --confirm-live
+# Inspect ~/web-smoke/strict-map-exa/agent/trace.md and the recorded search result first.
+python3.14 "$bench" run ~/web-run --gate ~/web-smoke --model "$MODEL" --confirm-live
+# After annotating trial reviews, rebuild without a model:
+python3.14 "$bench" report ~/web-run
+```
+
+The smoke probe runs one separate Exa task, requiring a successful search and complete trace
+before issuing a gate for the same binary, model and Python version. The full run executes
+28 sequential trials in seeded rotating order, fresh state per trial, 120-second agent budget,
+one attempt. Agent or capture failures interrupt the run; `trials.json` retains completed rows.
+Never present partial results as a matched run. Per-trial `agent/` includes the first prepared
+request, stream, stderr, state/journals, provenance and `trial_trace.py` Markdown/JSON traces
+with available reasoning (not hidden thinking), tool arguments/results, harness messages and
+per-request usage including review. These files, workspaces and verifier output are unredacted;
+keep them private. Review actual search results for bot walls or provider failures.
+
+`report.json` includes `complete_matrix` and, only for a complete run, `exa_minus_conventional`.
+Positive success and citation-support deltas favor Exa; positive mean seconds or USD mean it
+took longer or cost more. Wins and losses identify cases solved by only one workflow. Unknown
+review or billing data is not a zero. Duplicate and unknown case/mode pairs are rejected.
+
+Fill each trial's `review.json` using the evidence, not an answer's confidence:
+
+- `requirements_met`: boolean for all requested behavior and explanations, including the local
+  check in verified mode. Success also requires the independent check in `check.json`.
+- `failed_attempts`: number of distinct implementations shown wrong by checks, including a
+  failing final submission; exclude baseline reproduction, repeated checks and infrastructure errors.
+- `supported` and `citations`: count supported and total claim/source pairs. Read each cited
+  passage for the target version; a matching domain or URL is not enough. Use 0/0 for no citations.
+- `search_usd`: actual attributable search charge, including retries (0 if known free); leave
+  unknown amounts `null`. Do not equate a tool invocation with a billed request.
+
+`report.json` includes per-mode success, elapsed time to each accepted final solution (not first
+green test), all-attempt agent seconds and search USD per solve, input/output tokens, failed
+attempts, pooled citation support and the fraction of local-control trials that searched.
+Unreviewed or undefined rates stay null. One control per arm is diagnostic, not a stable estimate.
+
 ## Interactive comparisons: `/benchmark`
 
 In a Dial session, run `/benchmark` (or `/benchmark open`) to open the **local browser workspace**.
@@ -1051,10 +1122,18 @@ Supported assistance keys: `enabled`, `compact_tools`, `initial_tool_limit` (0 =
 `false` or `"auto"`, matching the user config), `local_profile` (maps to `assistance.local.enabled`), and
 `reliability_gate` (maps to `reliability.enabled`). Unknown keys are rejected.
 
-Context-economy keys go under `[configurations.efficiency]` and are applied to the same isolated config: `tool_preview_bytes`
+Context-economy keys go under `[configurations.efficiency]` and are applied to the same isolated config: `compact_requests` (boolean), `tool_preview_bytes`
 (0 or 1024..=16384), `history_token_cap` (0 or 8192..=2000000), `compaction_enabled` and `keep_recent_tokens`. Operator
 config files are never modified. Each configuration records the resolved values under `settings.efficiency`, and
 `settings.assistance.lean_local_within_auto_window` shows whether `lean_local = "auto"` is within its window limit.
+
+To compare compact and minimal unattended requests without paying for inference, run
+`cargo test --locked --offline -p dial-agent --lib minimal_unattended_wire_comparison -- --nocapture`.
+The local Anthropic fixture holds the task and seven disabled habits fixed and compares serialized
+system and tool bytes, not billed tokens or accuracy. For live comparisons use the same unattended
+print harness and vary only `minimal_unattended` under `[efficiency]` in its config. An ordinary
+benchmark RPC `send` is attended and does not exercise this option. Repeat matched tasks and compare
+external passes and total tokens, including failures, before drawing conclusions about cost per pass.
 
 ## Assistance ablation
 
@@ -1285,6 +1364,13 @@ Prompt tokens are normalized to include cache reads and writes. Tool calls are c
 usage-incomplete unless the agent definition declares `delegated_usage = "included"`. Dial's
 ledger includes worker requests; omp's delegated usage is unknown. Incomplete trials remain
 scored for correctness and wall time, but are excluded from token/request medians.
+
+For Dial and Pi/OMP, `usage.generation` separates decoded assistant text, compact JSON tool arguments
+and final text (UTF-8 bytes) from provider-reported `usage.output` (tokens). Final text can overlap
+assistant text. Pi also counts visible thinking bytes; redacted or missing observations are unknown.
+`reasoning_tokens` requires an explicit report for every request. These diagnostics are not added
+to token totals. A complete trial sums turn observations only where every turn reported that field.
+
 Each turn's raw stdout and stderr, including partial output on timeouts, are kept next to the
 report in `<report-stem>.logs/<agent>-<case>-r<N>/`. Reports and existing log directories are not
 overwritten. Logs can contain source, commands and provider output: treat them as private artifacts.
@@ -1778,6 +1864,50 @@ outputs, check commands, trace digests or stderr are copied. Suspect text is red
 before clipping; this is best effort, not permission to publish private messages. These logs are
 separate from the offline decision-journal report, and cannot reconstruct private reasoning.
 Offline contract: `python3 -m unittest discover -s examples/benchmarks -p 'test_harbor_capture.py'`.
+
+### Reading a trial step by step
+
+An adapter that keeps full logs can be inspected with `python3 examples/benchmarks/trial_trace.py TRIAL_DIR...`.
+It reads saved files only, so the same logs always give the same `agent/trace.json` and `agent/trace.md`:
+reasoning, tool arguments and results, messages the harness added, result reviews and usage, per request.
+Model runs themselves are not repeatable; only the reading of a saved run is.
+
+`tool_errors` counts the original error flags. `tool_result_counts` separately groups journal
+labels: `success`, `negative_discovery`, `failed_verification`, `execution_error` and `uncertain`.
+Pi, older journals and unmatched or unsupported labels count as `unknown`. A negative probe
+can still have a raw error flag; neither count measures agent mistakes or changes grading.
+
+Each automatic focused check has its own `call_id`. The trace joins the stream to the session's
+`focused_check_v1` record for declared arguments and full tool output. These checks are not
+additional model requests. Missing records, reused IDs and inconsistent arguments are reported
+as gaps, not repaired by copying another attempt's output. Older logs cannot recover lost data.
+`tool_calls` still counts all calls. Traces and cross-agent metrics split that total into
+`model_tool_calls` and `automatic_tool_calls` using recorded call IDs, not command text.
+Missing provenance leaves the split unknown, not zero.
+
+On instrumented routes `provider_bytes` in each usage step reports the final request body size
+(`payload_bytes`) and compact JSON sizes of system, tool and history values. These are bytes,
+not token charges. On chained requests the body may be a delta while the sections describe the
+full logical prompt. System messages embedded in history count there. The measurements cover
+decoded main-loop replies, not failed attempts or separate reviews. The efficiency report keeps
+totals past 64 prepared requests; the reader flags incomplete alignment instead of guessing at
+per-request sizes. Older runs without observations still show token usage.
+
+`snapshot_tools` lists individual tool objects in `first_request.json` with compact UTF-8 JSON
+sizes and deferred flags. Dial captures these before public grouping and transport conversion;
+they do not add up to provider bytes. `argument_bytes` measures recorded call arguments as compact
+JSON; `text_chars` and `reasoning_chars` count visible text and reasoning summaries separately.
+None of these measures hidden reasoning or per-section token usage. For an offline Messages body
+budget run `cargo test -p dial-agent --lib compact_anthropic_first_request_budget -- --nocapture`.
+
+The adapter must save these in the trial's `agent/` directory: `stream.jsonl` (Dial `--output-format stream-json`
+or Pi `--mode json`), `state/` (the session journals), `first_request.json` (system prompt and tool schemas)
+and `provenance.json` (at least `agent` and `exit_code`). The command exits 1 and lists the gaps when a file is
+incomplete, a tool call has no arguments or result, or per-request usage doesn't add up to the reported total.
+
+Reasoning is the provider's summary, not the model's hidden reasoning, and a response can carry none.
+These logs are unredacted, unlike `agent/dial.json` above: keep them private.
+Offline contract: `python3 -m unittest discover -s examples/benchmarks -p 'test_trial_trace.py'`.
 
 `--dry-run` (`DRY_RUN=1`) still probes the binary identity and the Harbor prerequisites and writes
 the effective profiles plus a summary whose suites are `planned`; it runs no benchmark, build or

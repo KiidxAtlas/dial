@@ -2,6 +2,7 @@
 //! failing run stays unnoticed until it exits, and a hung one never does.
 
 use super::LiveFailure;
+use crate::tools::exec::output_index::Index;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ struct Target {
     append: bool,
     offset: Option<u64>,
     scan: LiveFailure,
+    lines: Index,
 }
 
 impl Redirects {
@@ -37,6 +39,7 @@ impl Redirects {
                 path,
                 append,
                 scan: LiveFailure::default(),
+                lines: Index::default(),
             })
             .collect();
         Self {
@@ -68,15 +71,15 @@ impl Redirects {
         (!files.is_empty()).then(|| files.join(", "))
     }
 
-    /// New failure lines, each naming its file.
-    pub(super) fn poll(&mut self) -> Vec<String> {
+    /// New failure lines, each naming its file. `observe` sees every new line, for progress.
+    pub(super) fn poll(&mut self, mut observe: impl FnMut(&str)) -> Vec<String> {
         if self.targets.is_empty() || self.last.is_some_and(|at| at.elapsed() < READ_EVERY) {
             return Vec::new();
         }
         self.last = Some(Instant::now());
         let mut found = Vec::new();
         for target in &mut self.targets {
-            target.read(self.since);
+            target.read(self.since, &mut observe);
             let name = target.path.display();
             found.extend(
                 std::mem::take(&mut target.scan.pending)
@@ -89,7 +92,7 @@ impl Redirects {
 }
 
 impl Target {
-    fn read(&mut self, since: SystemTime) {
+    fn read(&mut self, since: SystemTime, observe: impl FnMut(&str)) {
         // Never block on a FIFO or device named as a target.
         let Ok(meta) = std::fs::metadata(&self.path) else {
             return;
@@ -103,11 +106,13 @@ impl Target {
             // Truncated and rewritten.
             offset = 0;
             self.scan.partial.clear();
+            self.lines = Index::default();
         }
         if len - offset > READ_LIMIT {
             offset = len - READ_LIMIT;
             self.scan.partial.clear();
             self.scan.dropping_line = true;
+            self.lines = Index::default();
         }
         let mut bytes = Vec::new();
         let read = File::open(&self.path).and_then(|mut file| {
@@ -116,6 +121,7 @@ impl Target {
         });
         if read.is_ok() {
             self.scan.push(offset, &bytes);
+            self.lines.feed_with(&bytes, observe);
             self.offset = Some(offset + bytes.len() as u64);
         } else if self.append {
             self.offset = Some(offset);

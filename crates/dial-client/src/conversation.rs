@@ -210,6 +210,7 @@ pub struct Conversation {
     turn_running: bool,
     turn_started_at_ms: Option<u64>,
     waiting_for_background: bool,
+    waiting_jobs: Vec<String>,
     /// The request whose response settles the running turn, when the frontend tracked one.
     turn_request: Option<RequestId>,
     turn_run_id: Option<String>,
@@ -301,6 +302,15 @@ impl Conversation {
     /// Whether the controller is parked on owned work rather than calling the model.
     pub fn waiting_for_background(&self) -> bool {
         self.turn_running && self.waiting_for_background
+    }
+
+    /// The background jobs that wait is for, by name. Empty when it is only for other work.
+    pub fn waiting_jobs(&self) -> &[String] {
+        if self.waiting_for_background() {
+            &self.waiting_jobs
+        } else {
+            &[]
+        }
     }
 
     fn set_turn_running(&mut self, running: bool) {
@@ -778,7 +788,15 @@ impl Conversation {
                         .is_none_or(|id| self.turn_request.is_none_or(|request| request == id))
                 {
                     match body["background_wait"]["state"].as_str() {
-                        Some("started") => self.waiting_for_background = true,
+                        Some("started") => {
+                            self.waiting_for_background = true;
+                            self.waiting_jobs = body["background_wait"]["jobs"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|name| name.as_str().map(str::to_owned))
+                                .collect();
+                        }
                         Some("ended") => self.waiting_for_background = false,
                         _ => {}
                     }
@@ -918,6 +936,7 @@ impl Conversation {
                 is_error,
                 outcome_known: true,
                 status: Some(if is_error { "error" } else { "ok" }.into()),
+                data: record.get("data").filter(|value| !value.is_null()).cloned(),
                 ..ToolOutcome::default()
             },
             None => ToolOutcome::default(),

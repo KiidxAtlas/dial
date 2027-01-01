@@ -322,7 +322,7 @@ reconstructed, Dial reports its position before sending the request and leaves t
 ## Remote idle limits and prompt-cache keys
 
 - Eligible direct HTTP connections are shared across per-request agents after the previous response is fully consumed. The pool keeps at most four idle connections per origin and rejects connections idle for 30 seconds or more when borrowing them. Each request rebinds cancellation and silence controls. Loopback/LAN targets, proxies, and caller-supplied guarded resolvers do not share this pool. This is reuse after traffic, not a hosted-model startup ping or preconnect.
-- `remote_model_idle_timeout_secs` defaults to 60 seconds for remote routes (ChatGPT, Anthropic, and OpenAI-compatible hosts that are not localhost or LAN). It bounds the wait for the first event and silence between events. Only actual stream progress resets it; keep-alives do not, with one exception: once a native Anthropic stream has sent `message_start`, `ping` events reset it for up to 10 minutes after the last real progress. Anthropic may buffer a large tool call's arguments and send only pings (every 30 seconds) until the call is complete, so a long `write` must not be cut off and replayed identically. A thinking block whose text is omitted, and the gap before the first content block, stream the same way. Pings are not guaranteed to repeat during these gaps, so after `message_start`, outside an open text block and before `message_delta`, silence is bounded by the 5-minute reasoning patience (or `remote_model_idle_timeout_secs`, if longer). Pings before `message_start` never reset it.
+- `remote_model_idle_timeout_secs` defaults to 60 seconds for remote routes (ChatGPT, Anthropic, and OpenAI-compatible hosts that are not localhost or LAN). It bounds the wait for the first event and silence between events. Only actual stream progress resets it; keep-alives do not, with one exception: once a native Anthropic stream has sent `message_start`, `ping` events and thinking updates without text reset it for up to 10 minutes after the last real progress. Anthropic may buffer a large tool call's arguments and send only pings (every 30 seconds) until the call is complete, so a long `write` must not be cut off and replayed identically. A thinking block whose text is omitted, and the gap before the first content block, stream the same way. Pings are not guaranteed to repeat during these gaps, so after `message_start`, outside an open text block and before `message_delta`, silence is bounded by the 5-minute reasoning patience (or `remote_model_idle_timeout_secs`, if longer). Pings before `message_start` never reset it.
 - Reasoning models served over OpenAI-style protocols think silently: Chat Completions sends only its role preamble and Responses (HTTP SSE and the Codex WebSocket) only `response.created` and the reasoning output item, then nothing until the answer or a reasoning summary. Once the server has accepted the request into such a reasoning phase, silence is bounded by a 5-minute reasoning patience (or `remote_model_idle_timeout_secs`, if longer) since the last real progress. The phase starts on Chat Completions' first chunk when the request asked for reasoning (an effort or thinking switch, or a profile with a reasoning API) or on any streamed reasoning; on Responses at `response.created`/`response.in_progress` when the request sets a reasoning effort other than `none`, or at a reasoning output item. Answer text, refusals, tool-call arguments and non-reasoning output items return the stream to the ordinary idle limit. Some servers and gateways send nothing at all until hidden reasoning ends, so a request that asked for reasoning also waits up to the same 5 minutes (or `remote_model_idle_timeout_secs`, if longer) for its first event; other requests keep the 60-second first-event limit. Esc/Stop still ends the request within about 100 ms. Gemini and Bedrock stream visible thoughts and have no silent accepted phase, so they keep the ordinary limit.
 - GitLab Duo Agent workflows use `dial_agent` as the entry point and `dial_inline_prompt` as the prompt ID. Tool actions accept bare names or the `mcp__dial__` prefix.
 - GitLab Duo Agent uses the configured request timeout for WebSocket setup (including the proxy tunnel, TLS and HTTP upgrade), then starts a fresh idle limit while waiting for workflow output. New checkpoint text renews the idle limit; socket keepalives do not. `0` disables both model deadlines, not cancellation or the bounded workflow cleanup request.
@@ -507,10 +507,12 @@ Anthropic streams also retry within that bound, discarding the failed attempt's 
 calls. Completed tools from earlier requests are retained. Configured native Anthropic idle timeouts
 and transient streamed errors also retry; malformed events and authentication failures stop immediately. Exhausted retries pause the
 turn with a reason and instructions to continue. `@image.png` and image `read` calls attach actual
-PNG/JPEG/GIF/WebP pixels, downscaled to fit 5 MiB when larger (sources up to 64 MiB). To supply an image outside the project, explicitly reference its
+PNG/JPEG/GIF/WebP pixels, downscaled to fit 5 MiB when larger (sources up to 64 MiB). Image reads work in the project and in
+every directory added to the session, including read-only ones. To supply an image from anywhere else, explicitly reference its
 absolute path or home path, such as `@"/Users/me/Desktop/Screenshot 1.png"` or `@~/Pictures/example.jpg`.
 Pasted standalone or quoted image paths also attach automatically without `@`. The model can reread
-exactly those supplied images; other external tool reads stay confined. Sessions store file references and content hashes, not base64;
+exactly those supplied images; other external tool reads stay confined. If an image cannot be attached, both you and the model
+are told which one and why. Sessions store file references and content hashes, not base64;
 changed or missing attachments are skipped with a notice rather than silently replaced on replay.
 Browser screenshots and non-silent desktop screenshots attach rendered pixels automatically.
 On the native Anthropic Messages route, a vision-capable Claude model receives these pixels as
@@ -624,9 +626,10 @@ summary on Anthropic Messages (`Backend::live_summary_profile`) resends the live
 messages unchanged with one transient instruction after them and keeps the live `tool_choice`, so
 both rolling breakpoints land where the live turn put them; forcing `tool_choice: none` there would
 invalidate the cached messages. Request-local task packets and
-reliability guidance stay outside the reusable prefix; signed thinking blocks are never cache
-anchors. Tool schemas are ordered deterministically, and changing harness guidance no longer
-rewrites tool descriptions.
+reliability guidance stay outside the reusable prefix. After a tool exchange the rolling markers
+target the latest stable result and the previous user-side boundary, not the intervening assistant
+call. Signed thinking blocks are never cache anchors. Tool schemas are ordered deterministically,
+and changing harness guidance no longer rewrites tool descriptions.
 
 ### Cache-stable tool surfaces
 
@@ -638,11 +641,17 @@ loading still grants no permission.
 
 - **Anthropic Messages on `api.anthropic.com`** (API key or subscription), with no proxy body hook,
   for Claude 4.5 or later. New releases need no Dial update; only the older generations are
-  excluded by name: the stable core is sent loaded; every other eligible catalog
-  tool is sent with `defer_loading: true`. A successful `tool_load` (or `tool_search` with `load`)
-  whose every name became callable returns `tool_reference` blocks as its `tool_result` content,
-  which the API expands inline, so the `tools` array stays byte-identical and the tools, system and
-  history caches survive the load. Deferred tools sort after the loaded ones and the tool cache
+  excluded by name. The stable core is sent loaded. Compact unattended runs omit unused
+  specialists until offered or referenced by a retained load result; a load can change the
+  tool prefix. Other catalog runs also declare unused eligible tools with `defer_loading: true`.
+  A successful `tool_load` (or `tool_search` with `load`) whose names all qualify returns
+  `tool_reference` blocks in its `tool_result`, which the API expands. Keeping a stable
+  catalog did not prevent re-caching: on 2026-12-29, with a Claude Sonnet 5.6
+  subscription, the request after each new `tool_reference` read none of the conversation from cache
+  and later requests read all of it again. Declaring an extra placeholder deferred tool from the first
+  request, or keeping the loaded tool's definition identical, made no difference. Loading everything
+  needed in one call therefore costs one miss instead of several. Deferred tools sort after the
+  loaded ones and the tool cache
   marker sits on the last loaded tool (deferred tools cannot carry `cache_control`). A partial load,
   an unload, or a load with a known readiness blocker keeps its text result; an offered tool with
   no kept reference (a controller load, a mode tool, a compacted result) is sent loaded. Planning-

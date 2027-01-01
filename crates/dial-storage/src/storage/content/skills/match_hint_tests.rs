@@ -127,3 +127,48 @@ fn task_vocabulary_alone_never_suggests_a_skill() {
     // The skill's name is still a match on its own.
     assert!(match_hint(&skills, "run the checks", true).is_some());
 }
+
+#[test]
+fn tighter_description_match_ranks_ahead_of_long_description() {
+    let skills = [
+        skill(
+            "broad-hub",
+            "Upload models datasets spaces buckets repos papers jobs collections endpoints webhooks training checkpoints traces pipelines caches",
+        ),
+        skill("model-cache", "Manage local model caches and datasets"),
+    ];
+    let hint = match_hint(&skills, "inspect local models datasets caches", true).unwrap();
+    let model_pos = hint.find("model-cache").unwrap();
+    let broad_pos = hint.find("broad-hub").unwrap();
+    assert!(
+        model_pos < broad_pos,
+        "expected model-cache before broad-hub in: {hint}"
+    );
+}
+
+#[test]
+fn format_hint_returns_none_for_empty_list() {
+    assert_eq!(format_hint(&[], true), None);
+    assert_eq!(format_hint(&[], false), None);
+}
+
+#[test]
+fn match_hint_limit_respects_zero_and_custom_caps() {
+    let skills = [
+        skill("alpha", "Manage alpha widgets"),
+        skill("bravo", "Manage bravo widgets"),
+        skill("charlie", "Manage charlie widgets"),
+        skill("delta", "Manage delta widgets"),
+    ];
+    let query = "alpha bravo charlie delta";
+    assert_eq!(match_hint_limit(&skills, query, true, 0), None);
+    let one = match_hint_limit(&skills, query, true, 1).unwrap();
+    assert!(one.contains("alpha") && !one.contains("bravo"), "{one}");
+    let four = match_hint_limit(&skills, query, true, 4).unwrap();
+    assert!(
+        ["alpha", "bravo", "charlie", "delta"]
+            .iter()
+            .all(|name| four.contains(name)),
+        "{four}"
+    );
+}

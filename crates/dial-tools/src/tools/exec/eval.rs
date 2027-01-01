@@ -141,7 +141,8 @@ fn js_launcher(workspace: &Path, node: &str) -> Result<Option<std::path::PathBuf
 pub fn installed_languages(workspace: &std::path::Path, config: &Config) -> Vec<&'static str> {
     let mut languages = Vec::new();
     let offered = config.eval.default_language.offered();
-    if offered.contains(&"py") && super::kernel::python_launcher_resolves(workspace, &config.kernel)
+    if offered.contains(&"py")
+        && super::kernel::python_launcher(workspace, &config.kernel).is_some()
     {
         languages.push("py");
     }
@@ -182,10 +183,11 @@ pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String 
     let mode = config.eval.default_language;
     let mut facts = Vec::new();
     if mode.offered().contains(&"py") {
-        facts.push(if super::kernel::python_launcher_resolves(workspace, &config.kernel) {
-            "Python resolved (language=py; prefer Python first even without shell Python; packages may differ)"
-        } else {
-            "Python not found"
+        use super::kernel::PythonLauncher;
+        facts.push(match super::kernel::python_launcher(workspace, &config.kernel) {
+            Some(PythonLauncher::Bundled) => "Python resolved (language=py; bundled stdlib only; use the project's Python in shell for installed packages)",
+            Some(PythonLauncher::External) => "Python resolved (language=py; prefer Python first even without shell Python; packages may differ). Prefer stdlib or installed project packages",
+            None => "Python not found",
         });
     }
     if mode.offered().contains(&"js") {
@@ -201,7 +203,7 @@ pub fn runtime_guidance(workspace: &std::path::Path, config: &Config) -> String 
         facts.push(js);
     }
     format!(
-        "- Eval launchers: {}. Default: {}. Use the target runtime for checks (not a simulation). Prefer stdlib or installed project packages; reuse imports. No auto-install; ask before installing dependencies.\n",
+        "- Eval launchers: {}. Default: {}. Use the target runtime for checks (not a simulation). Reuse imports. No auto-install; ask before installing dependencies.\n",
         facts.join("; "),
         mode.tag()
     )
@@ -757,14 +759,24 @@ impl EvalTool {
             }
         };
         if language == "py" {
-            self.python
+            let mut outcome = self
+                .python
                 .run(ctx, action, args, cancel, adopt, dispatch, effect_started)
-                .map_err(|error| python_unavailable_hint(error, ctx))
+                .map_err(|error| EvalError::Runtime(python_unavailable_hint(error, ctx)))?;
+            if let CellOutcome::Value(value) = &mut outcome
+                && let Some(Value::Array(paths)) = value
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("_write_paths"))
+                && value["error"].is_null()
+            {
+                crate::tools::hashline::note_eval_write_intent(ctx.workspace, &paths);
+            }
+            Ok(outcome)
         } else {
             self.js
                 .run(ctx, action, args, cancel, adopt, dispatch, effect_started)
+                .map_err(EvalError::Runtime)
         }
-        .map_err(EvalError::Runtime)
     }
 }
 

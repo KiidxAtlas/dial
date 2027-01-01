@@ -140,7 +140,7 @@ fn auto_and_blank_mean_unset_in_toml() {
 }
 
 /// Auto picks the only loader that can run an architecture instead of demanding a manual pin;
-/// architectures both runtimes load keep the historical llama.cpp default.
+/// shared architectures must agree with the default advertised by the picker.
 #[test]
 fn auto_uses_the_only_capable_gguf_loader() {
     use crate::llm::local_format::gguf_fixtures::{header, string};
@@ -156,9 +156,19 @@ fn auto_uses_the_only_capable_gguf_loader() {
     } else {
         assert!(atomic_only.is_err(), "no capable loader off Apple Silicon");
     }
-    assert!(
-        GgufLoader::resolve(&file("qwen2"), LocalEngine::Auto)
-            .is_ok_and(|loader| loader == GgufLoader::LlamaCpp)
+    let qwen = file("qwen2");
+    let default = LocalEngine::default_for(
+        crate::llm::local_format::LocalFormat::Gguf,
+        GgufEngines::Both,
+    )
+    .unwrap();
+    assert_eq!(
+        GgufLoader::resolve(&qwen, LocalEngine::Auto).unwrap(),
+        GgufLoader::resolve(&qwen, default).unwrap()
+    );
+    assert_eq!(
+        GgufLoader::resolve(&qwen, LocalEngine::LlamaCpp).unwrap(),
+        GgufLoader::LlamaCpp
     );
 }
 

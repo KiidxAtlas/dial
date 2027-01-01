@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// What a finished turn did, in a receipt below it: the files it changed, how its verification
-// calls ended, and the next step (review). Opening it shows the turn's own work timeline
+// What a finished turn did, under its answer: the files it changed, how its checks ended, and what
+// to do next (undo, review). Details shows the turn's own work timeline
 // (where calls sent in one request stay joined) together with the recorded file details.
 import { computed, reactive, ref, useId } from "vue";
 import { rowOutcome, toolTarget, turnSummary } from "../toolFolds";
@@ -21,8 +21,12 @@ const props = defineProps<{
   git?: GitStatusView | null;
   /** Retained checkpoints can be offered (the engine is live and the turn list is loaded). */
   checkpoints: boolean;
+  /** Earlier recorded results can be read, including while a reply runs. */
+  results: boolean;
+  /** The plan step each file was changed under. */
+  steps?: ReadonlyMap<string, string>;
 }>();
-const emit = defineEmits<{ evidence: [index: number, key: string]; checkpoint: [path: string]; work: [open: boolean] }>();
+const emit = defineEmits<{ evidence: [index: number, key: string]; checkpoint: [path: string]; undo: [turn: number]; work: [open: boolean] }>();
 
 const openFiles = reactive(new Set<string>());
 function toggleFile(path: string) {
@@ -83,15 +87,12 @@ const settled = computed(() => {
 });
 const settledCount = computed(() => turn.value == null ? settled.value.size : 0);
 const filesLabel = computed(() => turnFilesLabel(props.review, settledCount.value, 'compact'));
-const shortFilesLabel = computed(() => {
-  const n = props.review.files.length;
-  if (!n) return filesLabel.value;
-  const count = `${n} ${n === 1 ? 'file' : 'files'}`;
-  return props.review.tracking?.incomplete ? `${count} · Tracking incomplete` : count;
-});
 const hasPartialCounts = computed(() => summary.value.files.some(file => file.added === null && !file.binary));
 const receiptNotes = computed(() => {
   const notes: string[] = [];
+  const { files, added, removed } = summary.value;
+  if (files.length > 1 && (added !== null || removed !== null)) notes.push(`+${added ?? 0} −${removed ?? 0} in ${files.length} files`);
+  if (hasPartialCounts.value) notes.push('Some files not counted');
   if (!props.review.tracking) notes.push('Tool results only');
   else if (props.review.tracking.incomplete) notes.push('Tracking incomplete');
   if (settledCount.value) {
@@ -124,35 +125,19 @@ function reviewChanges(path?: string) {
 
 <template>
   <section v-if="hasSummary" class="turn-summary" :class="[verification.tone, { open: receiptsOpen || checksOpen, bare: !hasFiles }]" aria-label="Turn summary">
+    <Reveal><FileChips v-if="!receiptsOpen && summary.files.length" class="changed" card :steps="steps" :files="summary.files" :root="root" :turn="turn" :settled="turn == null ? settled : undefined" :inspect="reviewChanges" /></Reveal>
     <div class="head">
-      <button v-if="!checksOnly" class="what" :aria-expanded="receiptsOpen" :aria-controls="receiptsId" :aria-label="`${filesLabel} · ${verification.label}`" :title="review.tracking?.incomplete ?? `${filesLabel} · ${verification.label}`" @click="toggleReceipts">
-        <span class="status" aria-hidden="true">
-          <Icon v-if="verification.tone === 'passed'" name="check" :size="12" />
-          <Icon v-else-if="verification.tone === 'failed'" name="cross" :size="12" />
-          <span v-else class="dot" />
-        </span>
-        <span class="headline">
-          <strong>{{ shortFilesLabel }}</strong>
-          <span v-if="summary.added !== null || summary.removed !== null" class="diff-counts">
-            <span v-if="summary.added !== null" class="added">+{{ summary.added }}</span>
-            <span v-if="summary.removed !== null" class="removed">−{{ summary.removed }}</span>
-          </span>
-          <span v-if="hasPartialCounts" class="partial" title="Line counts were not recorded for every file, so the totals leave some files out">some files not counted</span>
-        </span>
-        <Icon class="chevron" name="chevronRight" :size="12" />
-      </button>
-      <span v-if="!hasChecks" class="check-note">
-        <span v-for="part in checkParts" :key="part.text" class="part" :class="part.tone">{{ part.text }}</span>
-      </span>
-      <button v-if="hasChecks" class="checks evidence" :class="verification.tone" :title="changeset ? `At turn end · ${verification.label}` : verification.label" :aria-label="`Check details: ${changeset ? 'At turn end · ' : ''}${verification.label}`" :aria-expanded="checksOpen" :aria-controls="checksId" @click="checksOpen = !checksOpen">
+      <button v-if="results && turn != null && summary.files.length" class="foot-btn undo" :disabled="!checkpoints" :title="checkpoints ? 'Put these files back as they were before this turn. The chat stays.' : 'You can undo these when Dial finishes'" @click="emit('undo', turn)">Undo {{ summary.files.length }} {{ summary.files.length === 1 ? 'file' : 'files' }}</button>
+      <button v-if="hasChecks" class="checks evidence" :class="[verification.tone, { quiet: verification.tone !== 'failed' }]" :title="changeset ? `At turn end · ${verification.label}` : verification.label" :aria-label="`Check details: ${changeset ? 'At turn end · ' : ''}${verification.label}`" :aria-expanded="checksOpen" :aria-controls="checksId" @click="checksOpen = !checksOpen">
         <span v-for="part in checkParts" :key="part.text" class="part" :class="part.tone">{{ part.text }}</span>
         <Icon class="chevron" name="chevronRight" :size="11" />
       </button>
-      <div v-if="hasFiles" class="actions">
-        <button class="review-btn" aria-label="Review changes" :title="turn != null ? `Compare before turn ${turn} with current files` : 'Open current Git changes for these files'" @click="reviewChanges()">Review</button>
-      </div>
+      <span v-else-if="checkParts.length" class="check-note quiet">
+        <span v-for="part in checkParts" :key="part.text" class="part" :class="part.tone">{{ part.text }}</span>
+      </span>
+      <button v-if="hasFiles" class="foot-btn review-btn quiet" aria-label="Review changes" :title="turn != null ? `Compare before turn ${turn} with current files` : 'Open current Git changes for these files'" @click="reviewChanges()">Review</button>
+      <button v-if="!checksOnly" class="foot-btn what quiet" :aria-expanded="receiptsOpen" :aria-controls="receiptsId" :aria-label="`Details: ${filesLabel} · ${verification.label}`" :title="review.tracking?.incomplete ?? `${filesLabel} · ${verification.label}`" @click="toggleReceipts">Details<Icon class="chevron" name="chevronRight" :size="11" /></button>
     </div>
-    <Reveal><FileChips v-if="!receiptsOpen && summary.files.length" class="changed" :files="summary.files" :root="root" :turn="turn" :settled="turn == null ? settled : undefined" :inspect="reviewChanges" /></Reveal>
     <Reveal>
       <div v-if="hasChecks && checksOpen" :id="checksId" class="changeset">
         <div class="drawer-inner">
@@ -211,7 +196,7 @@ function reviewChanges(path?: string) {
               </FileChips>
             </div>
           </section>
-          <button v-if="checkpoints" class="btn btn-secondary results" @click="emit('checkpoint', '')">Recorded results &amp; checkpoints…</button>
+          <button v-if="results" class="btn btn-secondary results" @click="emit('checkpoint', '')">Recorded results &amp; checkpoints…</button>
         </div>
       </div>
     </Reveal>
@@ -222,133 +207,29 @@ function reviewChanges(path?: string) {
 .turn-summary {
   container-type: inline-size;
   overflow-wrap: anywhere;
-  --tone: var(--text-faint);
-  margin: var(--space-sm) 0 var(--space-xs);
-  border-block-start: 1px solid var(--border);
-  padding-top: var(--space-xs);
+  margin: var(--space-md) 0 var(--space-xs);
   color: var(--text-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
 }
-.turn-summary.bare:not(.failed) { border: none; padding-top: 0; }
-.turn-summary.passed { --tone: var(--text-muted); }
-.turn-summary.partial { --tone: var(--warning); }
-.turn-summary.failed {
-  --tone: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
-}
-.changed { padding: 0 0 var(--space-xs) 22px; }
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-xs) var(--space-xs-sm);
-  margin-inline-start: -8px;
-  padding-block: 2px;
-}
-.what {
-  display: flex;
-  flex: 1 1 130px;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  min-height: 28px;
-  padding: 0 8px;
-  text-align: left;
-  border-radius: var(--radius-sm);
+.changed { margin-bottom: var(--space-sm); }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-inline-start: -8px; }
+.foot-btn {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 4px 8px;
+  border-radius: var(--radius-sm); font-size: var(--text-base); color: var(--text-muted);
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.what:hover { background: var(--hover); }
-.what:focus-visible, .evidence:focus-visible, .review-btn:focus-visible {
-  outline: 1px solid var(--focus-border);
-  outline-offset: 1px;
-}
-.headline {
-  display: inline-flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.actions {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-inline-start: auto;
-}
+.foot-btn:hover, .foot-btn[aria-expanded="true"] { background: var(--hover); color: var(--text-strong); }
+.foot-btn:focus-visible, .evidence:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .what[aria-expanded="true"] > .chevron { transform: rotate(90deg); opacity: 1; }
-.status {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 15px;
-  height: 15px;
-  margin-inline-end: -1px;
-  color: var(--tone);
-  transition: color var(--dur-base) var(--ease);
-}
-.dot { width: 5px; height: 5px; border-radius: 50%; background: var(--tone); }
-.headline strong {
-  font-weight: 500;
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-.plain .headline strong { color: var(--text-muted); }
-/* Totals that omit files without counts say so next to the numbers they qualify. */
-.headline .partial { flex: none; color: var(--text-faint); font-size: var(--text-xs); }
-.diff-counts {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-.added { color: var(--success); }
-.removed { color: var(--danger); }
-.checks {
-  min-height: 26px;
-  max-width: 100%;
-  text-align: left;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  color: var(--text-muted);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.checks:hover { background: var(--active); color: var(--text); }
-.check-note { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; padding-inline: 8px; font-size: var(--text-xs); }
-.checks.evidence { flex-wrap: wrap; gap: 2px 12px; }
-.part { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
-.part::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.check-note { display: inline-flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 8px; }
+.checks.evidence { flex-wrap: wrap; gap: 2px 12px; min-height: 28px; max-width: 100%; text-align: left; }
+.part { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.part::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .part.plain { color: var(--text-muted); }
 .part.plain::before { display: none; }
 .part.failed { color: var(--danger); font-weight: 550; }
 .part.partial { color: var(--warning); }
 .part.passed { color: var(--success); }
-.review-btn {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  font-weight: 500;
-  color: var(--text-muted);
-  background: transparent;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-.turn-summary:hover .review-btn {
-  color: var(--text);
-  background: color-mix(in srgb, var(--hover) 70%, transparent);
-}
-.review-btn:hover {
-  background: var(--active);
-  color: var(--text-strong);
-}
 /* Each drawer hangs from the summary's status mark, as calls hang from their run. */
 .changeset, .receipts {
   position: relative;
@@ -391,7 +272,7 @@ function reviewChanges(path?: string) {
 .contract-badge { padding: 2px 7px; border-radius: 999px; font-size: var(--text-xs); font-weight: 560; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
 .groups { display: flex; flex-direction: column; gap: var(--space-xs-sm); }
 .group { display: flex; flex-direction: column; gap: var(--space-xs); }
-.group-title { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.03em; }
+.group-title { display: flex; align-items: center; gap: var(--space-xs-sm); font-size: var(--text-xs); font-weight: 600; color: var(--text-faint); }
 .group-count { font-family: var(--font-mono); font-weight: 500; }
 .source { margin: 0; font-size: var(--text-xs); font-weight: 500; color: var(--text-muted); }
 .attempt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -448,9 +329,6 @@ p { margin: var(--space-xs) 0; }
 .revealing::before { animation: hang-rail var(--dur-slow) var(--ease); }
 @keyframes hang-rail { from { transform: scaleY(0); } }
 @container (max-width: 480px) {
-  .what { flex-basis: 100%; }
-  .actions { margin-inline-start: 0; justify-content: flex-start; }
-  .checks { margin-inline-end: auto; }
   .drawer-inner, .file-record { padding-inline: var(--space-xs); }
 }
 @container (max-width: 300px) {
@@ -461,4 +339,5 @@ p { margin: var(--space-xs) 0; }
 @media (prefers-reduced-motion: reduce) {
   .chevron { transition: none; }
 }
+.foot-btn:disabled { opacity: var(--disabled); cursor: default; }
 </style>

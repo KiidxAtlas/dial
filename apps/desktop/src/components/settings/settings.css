@@ -212,6 +212,11 @@
   line-height: 1.5;
   color: var(--text-faint);
 }
+/* Inside a card it lines up with the rows. */
+.s-card > .s-note {
+  margin: 0;
+  padding: 13px 18px;
+}
 .s-note.s-note-error {
   color: var(--danger);
   white-space: pre-wrap;
@@ -276,21 +281,57 @@
   opacity: var(--disabled);
 }
 .s-switch:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-border);
   outline-offset: 2px;
 }
 
 
+/* A text action. Inside a sentence it is an underlined link; in a row it is a quiet button, so
+   it reads as something to press without the pointer over it. */
 .s-link {
   font-size: var(--text-sm);
   color: var(--text-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
 }
 .s-link:hover:not(:disabled) {
   color: var(--text);
-  text-decoration: underline;
+  text-decoration-color: currentColor;
 }
+.s-link:disabled {
+  opacity: var(--disabled);
+}
+:is(.s-row, .s-actions, .s-group-head) .s-link:not(p .s-link) {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 26px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+:is(.s-row, .s-actions, .s-group-head) .s-link:not(p .s-link):hover:not(:disabled) {
+  background: var(--hover);
+}
+.s-link.danger,
 .s-link.danger:hover:not(:disabled) {
   color: var(--danger);
+}
+/* Neighbouring actions sit closer together than the row's columns. */
+.s-row > .s-link + .s-link {
+  margin-left: -12px;
+}
+/* Several actions for one row or card. */
+.s-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-xs-sm);
 }
 
 /* Tiles: pictures to pick from (themes, backgrounds). */

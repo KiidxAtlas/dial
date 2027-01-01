@@ -93,7 +93,7 @@ fn background_wait_lives_with_the_running_turn_not_the_transcript() {
     let wait = |session: &str, request, state: &str| {
         event(json!({
             "event":"notice", "kind":"wait", "session_id":session, "request_id":request,
-            "background_wait":{"state":state}
+            "background_wait":{"state":state, "jobs":["bg1"]}
         }))
     };
     view.apply(&wait("s2", 1, "started"));
@@ -101,6 +101,7 @@ fn background_wait_lives_with_the_running_turn_not_the_transcript() {
     assert!(!view.waiting_for_background());
     view.apply(&wait("s1", 1, "started"));
     assert!(view.waiting_for_background());
+    assert_eq!(view.waiting_jobs(), ["bg1"]);
     assert!(view.load_snapshot(&json!({
         "session_id":"s1", "seq":1, "messages":[], "busy":true,
         "pending_approvals":[], "question":null, "todo":[]
@@ -109,6 +110,7 @@ fn background_wait_lives_with_the_running_turn_not_the_transcript() {
     assert_eq!(view.turn_started_at_ms(), Some(started_at));
     view.apply(&wait("s1", 1, "ended"));
     assert!(!view.waiting_for_background());
+    assert!(view.waiting_jobs().is_empty());
     assert_eq!(view.turn_started_at_ms(), Some(started_at));
     view.apply(&wait("s1", 1, "started"));
     view.apply(&response("send", json!({})));

@@ -27,3 +27,24 @@ fn totals_follow_results_across_binaries_and_split_chunks() {
         Some("2 of 4 tests passed, 1 failed, 1 skipped")
     );
 }
+
+#[test]
+fn node_results_count_once_and_ignore_other_tools_check_marks() {
+    let mut progress = TestProgress::default();
+    assert_eq!(progress.feed("✔ Built in 3s\n".as_bytes()), None);
+    assert_eq!(
+        progress.feed("✔ a (0.2ms)\n".as_bytes()).as_deref(),
+        Some("1 test passed")
+    );
+    let run = "  ✔ nested (12.5ms)\n✖ b (0.07ms)\n﹣ c (0.02ms) # SKIP\nℹ tests 4\n\n✖ failing tests:\n\n✖ b (0.07ms)\n";
+    assert_eq!(
+        progress.feed(run.as_bytes()).as_deref(),
+        Some("2 tests passed, 1 failed, 1 skipped")
+    );
+    assert_eq!(
+        progress
+            .feed("✔ next run (1ms)\n✖ d (1ms)\n".as_bytes())
+            .as_deref(),
+        Some("3 tests passed, 2 failed, 1 skipped")
+    );
+}

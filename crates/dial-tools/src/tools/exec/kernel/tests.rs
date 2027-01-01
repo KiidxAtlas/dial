@@ -211,6 +211,9 @@ fn bundled_python_runs_the_stdlib_inside_the_workspace_sandbox() {
         .with_shell_backend(crate::config::types::ShellBackend::System);
     let mut config = Config::default();
     config.kernel.venv = "off".into();
+    let guidance = super::super::eval::runtime_guidance(dir.path(), &config);
+    assert!(guidance.contains("bundled stdlib only"), "{guidance}");
+    assert!(guidance.contains("project's Python in shell"), "{guidance}");
     let tool = crate::tools::exec::eval::tools(&config).pop().unwrap();
     let ctx = ToolContext {
         workspace: &ws,
@@ -546,7 +549,7 @@ fn background_handoff_retains_workspace_ownership_until_settled() {
             let protected = workspace.try_serial_operation().is_none();
             // Always settle the finite cell before asserting, including when ownership regresses.
             let job = pending.lock().take().unwrap();
-            let text = (job.work)(Arc::new(AtomicBool::new(cancelled)));
+            let text = (job.work)(Arc::new(AtomicBool::new(cancelled))).text;
             assert!(
                 protected,
                 "workspace ownership was lost before the job started"

@@ -38,7 +38,7 @@ const vFocus = { mounted: (el: HTMLElement) => el.focus() };
 <template>
   <Overlay :open="ui.shortcutsOpen" label="Keyboard shortcuts" width="720px" top @close="ui.shortcutsOpen = false" @keydown="onKey">
     <div class="sheet">
-      <header>
+      <header class="dialog-head">
         <h2>Keyboard shortcuts</h2>
         <input
           v-model="query"
@@ -49,7 +49,7 @@ const vFocus = { mounted: (el: HTMLElement) => el.focus() };
           aria-label="Filter shortcuts"
           spellcheck="false"
         />
-        <button class="close" title="Close (Esc)" aria-label="Close" @click="ui.shortcutsOpen = false">
+        <button class="icon-btn" title="Close (Esc)" aria-label="Close" @click="ui.shortcutsOpen = false">
           <Icon name="cross" :size="13" />
         </button>
       </header>
@@ -80,12 +80,6 @@ header {
   gap: var(--space-sm-md);
   margin-bottom: var(--space-sm);
 }
-h2 {
-  flex: 1;
-  margin: 0;
-  font-size: var(--text-input);
-  font-weight: 600;
-}
 .filter {
   width: 180px;
   height: 28px;
@@ -102,18 +96,6 @@ h2 {
 .more { color: var(--text-faint); font-size: var(--text-xs); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .none { margin: 18px 0 4px; color: var(--text-faint); font-size: var(--text-base); }
-.close {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-}
-.close:hover {
-  background: var(--hover);
-  color: var(--text);
-}
 .columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));

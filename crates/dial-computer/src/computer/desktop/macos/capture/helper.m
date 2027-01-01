@@ -22,6 +22,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <SoundAnalysis/SoundAnalysis.h>
+#import <Vision/Vision.h>
 #import <CoreVideo/CoreVideo.h>
 #include <errno.h>
 #include <math.h>
@@ -61,11 +62,13 @@ static CGSize ReplaySize(size_t width, size_t height, uint32_t maxEdge) {
 	return CGSizeMake(MAX(1, round(width * ratio)), MAX(1, round(height * ratio)));
 }
 
-static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteger index,
-	uint64_t maxPixels, dispatch_block_t done) API_AVAILABLE(macos(14.0));
+static const NSUInteger CAPTURE_RETRIES = 2;
 
 static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteger index,
-	uint64_t maxPixels, dispatch_block_t done) {
+	uint64_t maxPixels, NSUInteger retriesLeft, dispatch_block_t done) API_AVAILABLE(macos(14.0));
+
+static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteger index,
+	uint64_t maxPixels, NSUInteger retriesLeft, dispatch_block_t done) {
 	if (index == requests.count) { done(); return; }
 	NSDictionary *request = requests[index];
 	NSString *kind = request[@"kind"];
@@ -109,7 +112,23 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 	[SCScreenshotManager captureImageWithFilter:filter configuration:configuration completionHandler:^(CGImageRef image, NSError *error) {
 		@autoreleasepool {
 			if (error || !image) {
-				Failure(error.code == -3801 || error.code == -3803 ? @"PermissionDenied" : @"CaptureFailed",
+				BOOL denied = error.code == -3801 || error.code == -3803 || error.code == -3817;
+				if (!denied && retriesLeft > 0) {
+					// WindowServer/ScreenCaptureKit can fail transiently while a newly
+					// opened or transitioning window finishes initializing its backing store.
+					dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+						[SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO completionHandler:^(SCShareableContent *fresh, NSError *refreshError) {
+							if (refreshError || !fresh) {
+								Failure(refreshError.code == -3801 || refreshError.code == -3803 ? @"PermissionDenied" : @"CaptureFailed",
+									error.localizedDescription ?: refreshError.localizedDescription ?: @"ScreenCaptureKit returned no image");
+								done(); return;
+							}
+							CaptureNext(fresh, requests, index, maxPixels, retriesLeft - 1, done);
+						}];
+					});
+					return;
+				}
+				Failure(denied ? @"PermissionDenied" : @"CaptureFailed",
 					error.localizedDescription ?: @"ScreenCaptureKit returned no image");
 				done(); return;
 			}
@@ -137,7 +156,7 @@ static void CaptureNext(SCShareableContent *content, NSArray *requests, NSUInteg
 				@"byteLength": @(length), @"bounds": @{ @"x": @(bounds.origin.x), @"y": @(bounds.origin.y),
 					@"width": @(bounds.size.width), @"height": @(bounds.size.height) } });
 			if (!WriteAll(pixels.bytes, pixels.length)) _exit(74);
-			CaptureNext(content, requests, index + 1, maxPixels, done);
+			CaptureNext(content, requests, index + 1, maxPixels, CAPTURE_RETRIES, done);
 		}
 	}];
 }
@@ -378,7 +397,7 @@ static void Request(NSDictionary *request, dispatch_block_t done) {
 					error.localizedDescription ?: @"ScreenCaptureKit returned no shareable content");
 				done(); return;
 			}
-			CaptureNext(content, targets, 0, limit.unsignedLongLongValue, done);
+			CaptureNext(content, targets, 0, limit.unsignedLongLongValue, CAPTURE_RETRIES, done);
 		}];
 	} else {
 		Failure(@"Unsupported", @"ScreenCaptureKit capture worker requires macOS 14 or later"); done();
@@ -573,11 +592,61 @@ static int Classify(void) {
 	return 0;
 }
 
+// `dial-capture-helper ocr` reads PNG bytes on stdin through EOF and runs
+// Apple's on-device Vision text recognizer, outputting normalized top-left
+// bounding boxes as JSON:
+// {"engine":"apple-vision","lines":[{"text":"...","x":0.1,"y":0.2,"width":0.3,"height":0.05,"confidence":0.98}]}
+static const size_t kOcrMaxBytes = 64 * 1024 * 1024;
+
+static int Ocr(void) {
+	NSMutableData *png = [NSMutableData data];
+	uint8_t buf[65536];
+	for (;;) {
+		ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+		if (n < 0 && errno == EINTR) continue;
+		if (n < 0) { fprintf(stderr, "could not read image: %s\n", strerror(errno)); return 65; }
+		if (n == 0) break;
+		[png appendBytes:buf length:(NSUInteger)n];
+		if (png.length > kOcrMaxBytes) { fprintf(stderr, "image exceeds OCR limit\n"); return 65; }
+	}
+	if (png.length == 0) { fprintf(stderr, "no image on stdin\n"); return 65; }
+	VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:nil];
+	request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+	request.usesLanguageCorrection = YES;
+	VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithData:png options:@{}];
+	NSError *error = nil;
+	if (![handler performRequests:@[request] error:&error]) {
+		fprintf(stderr, "%s\n", (error.localizedDescription ?: @"Vision OCR failed").UTF8String);
+		return 70;
+	}
+	NSMutableArray *lines = [NSMutableArray array];
+	for (VNRecognizedTextObservation *obs in request.results) {
+		VNRecognizedText *top = [[obs topCandidates:1] firstObject];
+		if (!top || top.string.length == 0) continue;
+		CGRect box = obs.boundingBox;
+		// Vision uses bottom-left normalized coordinates; convert to top-left.
+		double topY = 1.0 - box.origin.y - box.size.height;
+		[lines addObject:@{
+			@"text": top.string,
+			@"x": @(box.origin.x),
+			@"y": @(topY),
+			@"width": @(box.size.width),
+			@"height": @(box.size.height),
+			@"confidence": @(top.confidence),
+		}];
+	}
+	NSData *json = [NSJSONSerialization dataWithJSONObject:@{ @"engine": @"apple-vision", @"lines": lines }
+		options:0 error:NULL];
+	if (!json || !WriteAll(json.bytes, json.length) || !WriteAll("\n", 1)) return 74;
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		signal(SIGPIPE, SIG_IGN);
-		// Classification needs no window server, capture permission or run loop.
+		// Classification and OCR need no window server, capture permission or run loop.
 		if (argc > 1 && strcmp(argv[1], "classify") == 0) return Classify();
+		if (argc > 1 && strcmp(argv[1], "ocr") == 0) return Ocr();
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
 		(void)CGMainDisplayID();

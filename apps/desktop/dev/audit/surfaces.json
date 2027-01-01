@@ -7,22 +7,22 @@
     "5": "timeline/ErrorRow",
     "6": "timeline/UserRow",
     "7": "timeline/AssistantRow ReasoningDisclosure",
-    "8": "Markdown MarkdownPart CodeBlock",
+    "8": "Markdown MarkdownPart CodeBlock SourcePreview",
     "9": "ChatApp chat-app/Calculator chat-app/Choice chat-app/Compare chat-app/Demo chat-app/Explore chat-app/Guide chat-app/Screens",
     "10": "GeneratedImage ImageViewer TranscriptMedia",
     "11": "ToolRow ActivityOutcome",
-    "12": "ToolRun CommandLens CommandFailure",
+    "12": "ToolRun CommandLens CommandFailure SearchEvidence ResearchMap LiveResearch",
     "13": "TurnSummary FileChips",
-    "14": "board/BoardBody board/BoardCard board/BoardDrawing board/BoardLink board/BoardReadings WorkingIndicator LiveTimeline PlanCard GoalPill LoopStatus ActivityWatch JobDiscovery",
+    "14": "board/BoardBody board/BoardCard board/BoardDrawing board/BoardLink board/BoardReadings WorkingIndicator LiveTimeline WorkLine SwapText SteadyHeight QuestionPlace GoalPill LoopStatus ActivityWatch JobDiscovery",
     "15": "ReceivedRow",
     "16": "Timeline Reveal SelectionActions FindText WorkNotice",
-    "17": "Composer ComposerApproval ComposerAttachments ComposerQueue ComposerToolbar AttachmentChip ContextMeter ModelPicker ModelSettings ApprovalMenu ModesMenu CommandPanel ModelReadiness AnthropicBilling HorizonKvSetup",
+    "17": "Composer ComposerApproval ComposerAttachments ComposerQueue ComposerToolbar AttachmentChip ContextMeter ModelPicker ModelSettings ApprovalMenu ModesMenu CommandPanel ModelReadiness AnthropicBilling HorizonKvSetup ChatSetupPrompt ComposerResearch",
     "19": "Sidebar SidebarProject SidebarResize SidebarSearch ChatPreview RecentlyDeleted SessionBranches SessionReview NudgeThresholds ProjectTools ProjectToolPage ProjectUsage ProjectMemory ProjectSkills ProjectConnectors ProjectChecks ProjectFolders ProjectPermissions ProjectSchedules ProjectUnderstanding",
     "20": "TopBar",
     "21": "Toasts CopyButton ErrorNotice LoadingRows ContextMenu Overlay Shortcuts Palette",
-    "22": "Welcome EmptyStarters EmptyState UpdateBanner WhatsNew",
-    "23": "Inspector InspectorActivity InspectorChanges InspectorPlan board/BoardJourney workspace/AppPane workspace/BoardCapture workspace/BoardCrash workspace/BoardGoal workspace/BoardPins workspace/BoardProject workspace/BoardSteps workspace/BoardUsb workspace/BoardsPane workspace/BrowserPane workspace/DiffPane workspace/FilesPane workspace/GuestMissing workspace/GuestStart workspace/HostSetup workspace/PtyView workspace/TerminalPane workspace/VmPicker workspace/VmSshLink",
-    "24": "Settings AppearanceSettings AvailableModels BackgroundSettings BackgroundThumb BrowserExtensionSettings HealthSettings ImageSettings IntegrationsSettings LoraTraining MaintenanceSettings ModelLibrary NotificationSettings ProviderSettings RolesPresets RuntimeUpdates SettingRow SettingValue SettingsTransfer SetupProgress UpdatesSettings settings/CompactionTrigger settings/CompanionWakeSetting settings/IdentitySettings settings/SChips settings/SCombo settings/SContextWindow settings/SDefaultThinking settings/SGroup settings/SNumber settings/SPage settings/SPath settings/SRow settings/SSegmented settings/SSwitch settings/SidebarSectionSetting",
+    "22": "Welcome EmptyStarters EmptyState UpdateBanner WhatsNew FeedbackDialog",
+    "23": "Inspector InspectorActivity InspectorChanges InspectorPlan InspectorResearch board/BoardJourney workspace/AppPane workspace/BoardCapture workspace/BoardCrash workspace/BoardGoal workspace/BoardPins workspace/BoardProject workspace/BoardSteps workspace/BoardUsb workspace/BoardsPane workspace/BrowserPane workspace/DiffPane workspace/FilesPane workspace/GuestMissing workspace/GuestStart workspace/HostSetup workspace/PtyView workspace/TerminalPane workspace/VmPicker workspace/VmSshLink",
+    "24": "Settings AppearanceSettings AvailableModels BackgroundSettings BackgroundThumb BrowserExtensionSettings DefaultModel HealthSettings ImageSettings IntegrationsSettings LoraTraining MaintenanceSettings ModelLibrary ModelProfiles NotificationSettings ProviderSettings RolesPresets RuntimeUpdates SettingRow SettingValue SettingsTransfer SetupHome SetupProgress UpdatesSettings WebSearchSettings settings/CompactionTrigger settings/CompanionWakeSetting settings/IdentitySettings settings/SChips settings/SCombo settings/SContextWindow settings/SDefaultThinking settings/SGroup settings/SNumber settings/SPage settings/SPath settings/SRow settings/SSegmented settings/SSwitch settings/SidebarSectionSetting",
     "25": "HearingGuidance PiperVoiceSetup VoiceInputHealth VoicePanel VoiceSetupPrompt WakePreview",
     "26": "RoutinesDialog RoutinesPanel TypeSettings identities/IdentityActions identities/IdentityAgents identities/IdentityDocs identities/IdentityEditor identities/IdentityFiles identities/IdentityLinks identities/IdentityPicker identities/SidebarIdentities types/AppFrame types/BuildProgress types/SidebarTypes types/TypeHistory types/TypePreview types/TypeTools types/TypeView",
     "27": "Icon Logo Backdrop MiddleTruncate"
@@ -50,17 +50,17 @@
     "notifications.rs": [28, "macNotification windowsToast notificationBuilder"]
   },
   "dynamic": {
-    "teleport": ["components/ChatPreview.vue", "components/SelectionActions.vue", "components/Overlay.vue", "components/Sidebar.vue", "components/types/TypeTools.vue", "components/types/TypeHistory.vue"],
+    "teleport": ["components/Composer.vue", "components/ChatPreview.vue", "components/SelectionActions.vue", "components/SourcePreview.vue", "components/Overlay.vue", "components/Sidebar.vue", "components/types/TypeTools.vue", "components/types/TypeHistory.vue"],
     "iframe": ["components/chat-app/Demo.vue", "components/types/AppFrame.vue"],
     "html": ["components/CodeBlock.vue", "components/Markdown.vue", "features/companion/WidgetConversation.vue"],
     "component": ["components/ChatApp.vue"]
   },
   "sources": {
-    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ComposerToolbar.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/InspectorChanges.vue components/SidebarProject.vue components/useSidebarSelection.ts components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/timeline/AssistantRow.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BoardsPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
-    "event": "abort beforeinput blur change click ended error focus focusin fullscreenchange input keydown keyup load message mousedown pagehide paste pointercancel pointerdown pointermove pointerup resize scroll selectionchange storage touchmove visibilitychange wheel",
+    "menu": "imageActions.ts projects.ts savedTypes.ts sessionActions.ts components/Composer.vue components/ComposerToolbar.vue components/ContextMenu.vue components/GoalPill.vue components/Inspector.vue components/InspectorChanges.vue components/ProjectConnectors.vue components/SidebarProject.vue components/useSidebarSelection.ts components/TopBar.vue components/Welcome.vue components/identities/SidebarIdentities.vue components/timeline/AssistantRow.vue components/types/SidebarTypes.vue components/workspace/AppPane.vue components/workspace/BoardsPane.vue components/workspace/BrowserPane.vue components/workspace/DiffPane.vue components/workspace/FilesPane.vue features/companion/CompanionChatControls.vue",
+    "event": "abort beforeinput blur change click ended error focus focusin fullscreenchange input keydown keyup load message mousedown mouseenter mouseleave pagehide paste pointercancel pointerdown pointermove pointerup resize scroll selectionchange storage visibilitychange wheel",
     "listen": "menu-command dial-link voice-island app_runner_import app_runner app_runner_reveal app_runner_host collab-widget-closed snapshot capture-privacy toast attach-session workspace-changed notification-open browser agent-browser identity-preferences-changed identity-delete-request identities-changed type-generation types-changed type-open agent-board scheduler board-job board-serial",
     "devicePreference": "dial.appearance dial.recentModels dial.workedModels dial.modelPickerSort dial.boards.preferences dial.vm.preferences dial.sidebar-sections dial.terminal dial.types-model dial.layout dial.workspace",
-    "command": "new collab-open collab-reset voice voice-end rename pin fork move-folder move-project trash-chat export export-html pack label goal archive copy edit undo retry compact stop find focus-composer next-session prev-session chat-inbox search-sessions recipe-* model sidebar inspector browser boards files quick-open terminal changes activity workers peers auto-previews theme-* palette-* zoom-in zoom-out zoom-reset settings roles library providers images appearance usage memory skills extensions checks folders schedules permissions ai-commit ai-commit-push ai-review-base ai-review worktrees git-log import-claude import-codex session-tree share-link anonymize shake fresh ssh-hosts hooks relay-status relay-start relay-stop profile security security-scans plan-review computer-status computer-on computer-off lora-training learn-status understanding project-index understanding-build experience autoresearch learn-candidates workers-list worker-start benchmark-open benchmark-status benchmark-stop health maintenance updates shortcuts project-window folder reconnect reveal-project copy-project-path project-* session-*"
+    "command": "new collab-open collab-reset voice voice-end rename pin fork move-folder move-project trash-chat export export-html pack label goal archive copy edit undo retry compact stop find focus-composer next-session prev-session chat-inbox search-sessions recipe-* model websearch sidebar inspector browser research boards files quick-open terminal changes activity workers peers auto-previews theme-* palette-* zoom-in zoom-out zoom-reset settings roles library providers images appearance usage memory skills extensions checks folders schedules permissions ai-commit ai-commit-push ai-review-base ai-review worktrees git-log import-claude import-codex session-tree share-link anonymize shake fresh ssh-hosts hooks relay-status relay-start relay-stop profile security security-scans plan-review computer-status computer-on computer-off lora-training learn-status understanding project-index understanding-build experience autoresearch learn-candidates workers-list worker-start benchmark-open benchmark-status benchmark-stop health maintenance updates shortcuts project-window folder reconnect reveal-project copy-project-path project-* session-*"
   },
   "states": {
     "Entry": [16, "user assistant tool received notice error"],
@@ -70,11 +70,11 @@
     "ProofState": [4, "passed regression pre_existing_failure new_failure stale not_run unknown"],
     "VoicePhase": [25, "off starting waiting listening thinking speaking paused"],
     "ChatAppKind": [9, "markdown screens guide compare calculator explore surface demo"],
-    "InspectorTab": [23, "plan changes activity workers peers files terminal browser app boards"],
+    "InspectorTab": [23, "plan changes activity workers peers files terminal browser research app boards"],
     "DockPanel": [23, "files browser workers terminal"],
     "UndoStatus": [2, "complete partial no_change"],
     "AppRunStatus": [23, "idle starting running stopped failed"],
     "RuntimeStatus": [22, "Available Current Manual Failed"],
-    "Settings": [24, "overview appearance notifications keyboard updates privacy companion voice types identities routines devices providers library training roles usage model-settings model compaction images skills extensions tools safety checks memory learning integrations health storage transfer advanced"]
+    "Settings": [24, "overview appearance notifications keyboard updates privacy companion voice types identities routines devices providers library training roles usage model-settings models model websearch computer compaction images skills extensions tools safety checks memory learning integrations health storage transfer advanced"]
   }
 }

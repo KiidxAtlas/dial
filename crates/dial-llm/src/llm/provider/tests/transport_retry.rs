@@ -159,7 +159,13 @@ fn transient_failures_retry_with_visible_notices_and_stop_at_the_bound() {
             "recovered"
         );
         assert_eq!(notices.len(), 1);
-        assert_eq!(server.requests().len(), 2);
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            fake::body(&requests[0]),
+            fake::body(&requests[1]),
+            "{status}"
+        );
     }
     let server = fake::serve(
         (0..10)
@@ -447,6 +453,21 @@ fn permanent_statuses_never_retry() {
         );
         assert_eq!(server.requests().len(), 1);
     }
+}
+
+#[test]
+fn billing_quota_without_an_error_code_does_not_retry() {
+    let server = fake::serve(vec![fake::json(
+        429,
+        &json!({"error":{"message":"You exceeded your current quota, please check your plan and billing details."}}),
+    )]);
+    let mut remote = backend(endpoint(&server.url));
+    let error = remote.chat(None, &request(), 5, None).unwrap_err();
+    assert!(matches!(
+        llm::errors::classify(&error),
+        llm::errors::ErrorClass::QuotaExhausted { .. }
+    ));
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]

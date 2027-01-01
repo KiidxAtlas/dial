@@ -24,7 +24,7 @@ const jumper = computed(() => {
 </script>
 
 <template>
-  <figure :ref="observe" class="link">
+  <figure :ref="observe" class="wiring">
     <svg :width="width" :height="layout.height" :viewBox="`0 0 ${width} ${layout.height}`" role="group" :aria-label="`${host.name} wired to ${guest.name}`">
       <BoardBody :body="layout.host" :usb="usbEnd(host)" :name="host.name" :used="from" :picked="picked?.board === host ? picked.pin.id : null" interactive role="group" :aria-label="host.name" @pick="emit('pick', host, $event)" />
       <BoardBody :body="layout.guest" :usb="usbEnd(guest)" :name="guest.name" :used="to" :picked="picked?.board === guest ? picked.pin.id : null" interactive role="group" :aria-label="guest.name" @pick="emit('pick', guest, $event)" />
@@ -40,7 +40,7 @@ const jumper = computed(() => {
 </template>
 
 <style scoped>
-.link { margin: 0; min-width: 0; display: grid; gap: var(--space-sm); } svg { display: block; max-width: 100%; margin: 0 auto; }
+.wiring { margin: 0; min-width: 0; display: grid; gap: var(--space-sm); } svg { display: block; max-width: 100%; margin: 0 auto; }
 .wire { fill: none; stroke: var(--wire); stroke-width: 2.5; stroke-linecap: round; pointer-events: none; } .jumper { --wire: var(--warning); stroke-dasharray: 3 4; }
 ul { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-xs); }
 li { display: grid; grid-template-columns: 14px minmax(96px, auto) minmax(0, 1fr); gap: var(--space-sm); align-items: center; } li i { height: 3px; border-radius: 2px; } li .dashed { height: 0; border-top: 3px dotted var(--warning); border-radius: 0; }

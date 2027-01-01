@@ -7,6 +7,7 @@ fn query(recency: Option<Recency>) -> Query<'static> {
         recency,
         filter: &super::super::domains::UNFILTERED,
         today: 19_723, // 2024-01-01
+        intent: None,
     }
 }
 
@@ -84,6 +85,17 @@ fn exa_posts_camel_case_body_and_dates_the_window() {
     assert_eq!(sent["numResults"], 3);
     assert_eq!(sent["contents"]["summary"]["query"], "rust & async");
     assert_eq!(sent["startPublishedDate"], "2023-12-31T00:00:00.000Z");
+}
+
+#[test]
+fn exa_quick_requests_passages_and_dates_them() {
+    let mut q = query(None);
+    q.intent = Some(super::super::super::strategy::Intent::Quick);
+    let sent = body(&exa(&q, "test"));
+    assert_eq!(sent["type"], "lite");
+    assert_eq!(sent["contents"], json!({"highlights":true}));
+    let parsed = parse_exa(&json!({"results":[{"url":"https://example.org", "highlights":["passage"], "publishedDate":"2026-01-02T00:00:00Z"}]})).unwrap();
+    assert_eq!(parsed.results[0].snippet, "[2026-01-02] passage");
 }
 
 #[test]

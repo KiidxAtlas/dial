@@ -462,6 +462,84 @@ fn source_tools(query: &str) -> Vec<&'static str> {
     names
 }
 
+/// Only a standalone directive at the start of a user request opts into ambient hints.
+fn ambient_web(query: &str) -> bool {
+    let first = query.lines().next().unwrap_or_default().trim();
+    first.eq_ignore_ascii_case("ambient intelligence: on")
+        || first.eq_ignore_ascii_case("ambient web: on")
+}
+
+fn local_only(query: &str, terms: &BTreeSet<String>) -> bool {
+    static NO_WEB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:no|never|without|avoid|do not|don't|don’t)\s+(?:(?:use|using|search|the|external|any|access|go|going)\s+)*(?:internet|network|web|web_search|online|browsing|browse)\b")
+            .expect("valid web opt-out pattern")
+    });
+    terms.contains("offline")
+        || (terms.contains("local") && terms.contains("only"))
+        || NO_WEB.is_match(query)
+}
+
+fn research_experiment(terms: &BTreeSet<String>) -> bool {
+    terms.contains("research") && any(terms, &["experiment", "experiments", "benchmark"])
+}
+
+fn web_task(query: &str, terms: &BTreeSet<String>) -> Option<&'static str> {
+    use crate::agent::behavior::research::WebMode;
+    use crate::agent::prompts::recovery;
+    if let Some(mode) = WebMode::requested(query) {
+        Some(match mode {
+            WebMode::Quick => recovery::WEB_QUICK,
+            WebMode::Auto => recovery::WEB_AUTO,
+            WebMode::Deep => recovery::WEB_COMPARE,
+            WebMode::Build => recovery::WEB_BUILD,
+            WebMode::Follow => recovery::RESEARCH_HANDOFF,
+        })
+    } else if ambient_web(query) {
+        Some(recovery::AMBIENT_WEB)
+    } else if any(terms, &["dependency", "dependencies", "package", "library"])
+        && any(
+            terms,
+            &["advisory", "advisories", "regression", "regressions", "cve"],
+        )
+    {
+        Some(recovery::UPSTREAM_CHECK)
+    } else if research_experiment(terms) {
+        Some(recovery::RESEARCH_EXPERIMENT)
+    } else if terms.contains("research")
+        && (terms.contains("follow")
+            || (terms.contains("type") && any(terms, &["save", "create", "convert", "turn"])))
+    {
+        Some(recovery::RESEARCH_HANDOFF)
+    } else if terms.contains("exa")
+        && any(terms, &["use", "using", "via", "with", "for"])
+        && any(terms, &["search", "websearch"])
+    {
+        Some(recovery::EXA_LOOKUP)
+    } else if terms.contains("countersearch")
+        || (terms.contains("research")
+            && any(terms, &["compare", "alternatives", "evidence", "claims"]))
+    {
+        Some(recovery::WEB_COMPARE)
+    } else if terms.contains("upstream")
+        && any(
+            terms,
+            &[
+                "issue",
+                "issues",
+                "workaround",
+                "workarounds",
+                "regression",
+                "bug",
+                "fix",
+            ],
+        )
+    {
+        Some(recovery::UPSTREAM_CHECK)
+    } else {
+        None
+    }
+}
+
 /// Workflow-specific native tools. A task needs an actual intent, not just an incidental word in
 /// a filename. The eligible catalog still decides which of these capabilities exists.
 fn native(query: &str, terms: &BTreeSet<String>) -> Vec<&'static str> {
@@ -483,9 +561,20 @@ fn native(query: &str, terms: &BTreeSet<String>) -> Vec<&'static str> {
                     "frontend",
                 ],
             ));
-    if web || any(terms, &["online", "internet", "research", "browse"]) {
+    let web_allowed = !local_only(query, terms);
+    if web_allowed
+        && (web
+            || any(
+                terms,
+                &["online", "internet", "research", "browse", "websearch"],
+            )
+            || web_task(query, terms).is_some())
+    {
         names.extend(WEB_TOOLS);
-    } else if any(terms, &["http", "https", "url", "website"]) {
+        if research_experiment(terms) {
+            names.push("autoresearch");
+        }
+    } else if web_allowed && any(terms, &["http", "https", "url", "website"]) {
         names.push("web_fetch");
     }
     // A page alone is too generic ("a custom 404 page", "verify it responds"): it needs a visual
@@ -939,10 +1028,68 @@ fn followups(
 }
 
 impl Agent<'_> {
+    pub(in crate::agent) fn web_research_available(&self, offered: &[String]) -> bool {
+        use crate::agent::behavior::failure_guidance::Capability;
+        !self.tool_routing.is_suppressed("web_search")
+            && !local_only(
+                &self.tool_routing.query,
+                &prose_words(&self.tool_routing.query),
+            )
+            && matches!(
+                self.recovery_capability("web_search", offered),
+                Some(Capability::Offered | Capability::Loadable)
+            )
+    }
+
+    pub(in crate::agent) fn web_task_guidance(&self) -> Option<&'static str> {
+        let query = &self.tool_routing.query;
+        let hint = web_task(query, &prose_words(query))?;
+        self.web_research_available(&self.offered()).then_some(hint)
+    }
+
+    /// Recall is untrusted: never route tools or construct a query from a saved fact.
+    pub(in crate::agent) fn revalidate_web_memory(&self, saved: &str) -> bool {
+        let query = &self.tool_routing.query;
+        let terms = prose_words(query);
+        if !any(
+            &terms,
+            &[
+                "research",
+                "latest",
+                "current",
+                "recent",
+                "today",
+                "revalidate",
+            ],
+        ) && web_task(query, &terms).is_none()
+        {
+            return false;
+        }
+        // PreparedRecall renders one JSON record per line. The storage timestamp dates
+        // the memory operation, not the external claim.
+        static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\b[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])\b")
+                .expect("valid memory date pattern")
+        });
+        saved
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|item| {
+                let content = item["content"].as_str().unwrap_or_default();
+                let source = item["source"].as_str().unwrap_or_default();
+                DATE.is_match(content)
+                    && [content, source]
+                        .iter()
+                        .any(|text| text.contains("https://") || text.contains("http://"))
+            })
+            && self.web_research_available(&self.offered())
+    }
+
     pub(in crate::agent) fn begin_tool_routing(&mut self, query: &str) {
         let previous = std::mem::take(&mut self.tool_routing);
         self.tool_routing = ToolRouting {
-            query: crate::agent::window::prompt::truncate_chars(query, 4096),
+            // Preserve the directive boundary; a single-line preview erases explicit opt-in.
+            query: dial_core::text::truncate_chars(query.trim(), 4096),
             retained: self.carried_task_tools(previous),
             ..Default::default()
         };

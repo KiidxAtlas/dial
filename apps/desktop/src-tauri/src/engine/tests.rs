@@ -60,7 +60,7 @@ done
         let mut engine = Engine::spawn_checked(
             move || {
                 provider_setup::prepare(&script, &root, mode == "workspace", || {
-                    Launch::new(&script).arg("--legacy")
+                    Ok(Launch::new(&script).arg("--legacy"))
                 })
             },
             Arc::new(|| {}),

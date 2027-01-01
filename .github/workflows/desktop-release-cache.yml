@@ -102,6 +102,8 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           mkdir -p apps/desktop/src-tauri/binaries
           : > "apps/desktop/src-tauri/binaries/dial-${{ matrix.target }}$suffix"
+          mkdir -p apps/desktop/src-tauri/binaries/media
+          : > apps/desktop/src-tauri/binaries/media/NOTICE.txt
 
       # Same Tauri build arguments as the release, so Cargo compiles dependencies with the same
       # features and profile. --no-bundle skips packaging and signing.

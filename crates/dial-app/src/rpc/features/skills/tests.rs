@@ -35,6 +35,11 @@ fn skill_changes_map_to_owner_words_and_confirmation() {
             vec!["install", "acme/review"],
             true,
         ),
+        (
+            json!({"action":"install","spec":"https://example.invalid/repo.git","disabled":true}),
+            vec!["install", "https://example.invalid/repo.git", "--disabled"],
+            true,
+        ),
         (json!({"action":"update"}), vec!["update"], true),
         (
             json!({"action":"update","name":"review"}),

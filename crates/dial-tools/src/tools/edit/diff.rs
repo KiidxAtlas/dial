@@ -10,6 +10,15 @@ const CONTEXT: usize = 2;
 /// A pathological input gets a coarser (still correct) diff instead of stalling the edit.
 const DIFF_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// A [`preview`] without its source rows: the totals, hunk positions and notices. Every source row
+/// starts with ` `, `+` or `-`, so nothing else is dropped.
+pub(super) fn outline(preview: &str) -> String {
+    preview
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with([' ', '+', '-']))
+        .collect()
+}
+
 pub(super) fn preview(before: &str, after: &str) -> String {
     if before == after {
         return String::new();

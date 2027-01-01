@@ -12,7 +12,7 @@ fn serve(routes: Vec<(&'static str, u16, String)>) -> String {
     let base = format!("http://{}", listener.local_addr().unwrap());
     thread::spawn(move || {
         for _ in 0..routes.len() {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = crate::tools::testkit::accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut request = String::new();
             loop {

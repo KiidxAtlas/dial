@@ -23,6 +23,9 @@ import { sidebarView, type SidebarView } from "./sidebarView";
 import Sidebar from "./components/Sidebar.vue";
 import RoutinesDialog from './components/RoutinesDialog.vue';
 import ConfirmationDialog from './components/ConfirmationDialog.vue';
+import FeedbackDialog from './components/FeedbackDialog.vue';
+import { maybeShowFeedbackPrompt } from './feedbackPrompt';
+import { loadRecentProjects } from './projects';
 import TopBar from "./components/TopBar.vue";
 import Timeline from "./components/LiveTimeline.vue";
 import Composer from "./components/Composer.vue";
@@ -31,8 +34,13 @@ import Inspector from "./components/Inspector.vue";
 import Toasts from "./components/Toasts.vue";
 import Logo from "./components/Logo.vue";
 import Welcome from "./components/Welcome.vue";
-// Settings and the Identity editor are large and rarely open: they load when first shown.
-const Settings = defineAsyncComponent(() => import("./components/Settings.vue"));
+// Settings and the Identity editor are large and rarely open: they load when first shown. Settings
+// also loads once the window has settled, so opening it does not stall its own motion.
+const loadSettings = () => import("./components/Settings.vue");
+const Settings = defineAsyncComponent(loadSettings);
+let settingsTimer: ReturnType<typeof setTimeout> | undefined;
+onMounted(() => { settingsTimer = setTimeout(() => void loadSettings().catch(() => {}), 3000); });
+onBeforeUnmount(() => clearTimeout(settingsTimer));
 import Backdrop from "./components/Backdrop.vue";
 import CafeArtwork from './features/companion/CafeArtwork.vue';
 import ContextMenu from "./components/ContextMenu.vue";
@@ -86,11 +94,16 @@ watch(() => [ui.typeOpen, ui.typeMode], () => (typeComposerOpen.value = false));
 // A sheet is modal: what had focus when it opened gets it back when it closes, or the prompt box
 // when that control is gone, so the keyboard is never left on nothing.
 let beforeSheet: HTMLElement | null = null;
+/** The sheet has finished opening. Making the conversation inert restyles all of it, which would
+ *  stall the opening motion; until then the sheet covers it and it has no focus. */
+const sheetSettled = ref(false);
 watch(() => ui.settingsOpen || !!ui.identityEditorId, (open) => {
   if (open) {
     beforeSheet = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    beforeSheet?.blur();
     return;
   }
+  sheetSettled.value = false;
   const opener = beforeSheet;
   beforeSheet = null;
   void nextTick(() => {
@@ -543,6 +556,28 @@ function trackStop(promise: Promise<(() => void) | null>, assign: (stop: (() => 
     else assign(stop);
   });
 }
+let feedbackChecked = false;
+watch(
+  [() => updates.appVersion, () => snapshot.value],
+  async ([version, current]) => {
+    if (feedbackChecked || !version || !current) return;
+    feedbackChecked = true;
+    const isPreview = current.connection.state === "preview";
+    const hasOpenWorkspace = !!current.workspace;
+    const recentCount = !isPreview && !hasOpenWorkspace
+      ? (await loadRecentProjects().catch(() => [])).length
+      : 0;
+    if (unmounted) return;
+    maybeShowFeedbackPrompt({
+      appVersion: version,
+      isPreview,
+      hasOpenWorkspace,
+      recentProjectCount: recentCount,
+    });
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
   if (isTauri()) trackStop(listen<number | null>("voice-island", ({ payload }) => {
     islandGeneration = payload;
@@ -594,7 +629,7 @@ onBeforeUnmount(() => {
     <RoutinesDialog :open="routinesOpen" :root="opened.workspace.root" :live="opened.connection.state === 'live'" @close="routinesOpen = false" />
     <!-- Settings opens as a sheet over the conversation, which stays in view (and keeps its
          scroll and draft) but takes no input until the sheet closes. -->
-    <main class="main" :inert="ui.settingsOpen || !!ui.identityEditorId" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, photo: showBackdrop && !showCafe && background.id === 'custom', orb: !composerShown, 'dock-float': dockFloats }" :style="dockFloats && dockHeight ? { '--dock-h': `${dockHeight}px` } : undefined" @pointerdown="dismissDrawer" @focusin="dismissDrawerOnFocus">
+    <main class="main" :inert="sheetSettled && (ui.settingsOpen || !!ui.identityEditorId)" :class="{ 'has-backdrop': showBackdrop, conversing: showBackdrop && !empty, 'paper-art': showBackdrop && !showCafe && !!preset?.reactive, photo: showBackdrop && !showCafe && background.id === 'custom', orb: !composerShown, 'dock-float': dockFloats }" :style="dockFloats && dockHeight ? { '--dock-h': `${dockHeight}px` } : undefined" @pointerdown="dismissDrawer" @focusin="dismissDrawerOnFocus">
       <Backdrop v-if="showBackdrop" :dimmed="!empty" :snap="viewed">
         <CafeArtwork v-if="showCafe" :animated="appearance.companionCafe === 'animated' && !onBattery" />
       </Backdrop>
@@ -654,14 +689,14 @@ onBeforeUnmount(() => {
       <!-- After the v-if/v-else pair above, which must stay adjacent. -->
       <EmptyStarters v-if="fresh && viewed" :snap="viewed" />
     </main>
-    <Transition name="sheet">
+    <Transition name="sheet" appear @after-enter="sheetSettled = true">
       <div v-if="ui.settingsOpen" class="sheet-wrap" @pointerdown.self="ui.settingsOpen = false; ui.settingsTab = ''">
         <div class="sheet" role="dialog" aria-modal="true" aria-label="Settings">
           <Settings :snap="opened" @open-companion-memory="openCompanionMemory" />
         </div>
       </div>
     </Transition>
-    <Transition name="sheet">
+    <Transition name="sheet" appear @after-enter="sheetSettled = true">
       <div v-if="ui.identityEditorId" class="sheet-wrap" @pointerdown.self="closeIdentityEditor()">
         <div class="sheet identity-sheet" role="dialog" aria-modal="true" aria-label="Edit Identity">
           <IdentityEditor :id="ui.identityEditorId" />
@@ -693,6 +728,7 @@ onBeforeUnmount(() => {
   <TypePreview v-if="snap && typePreview" :key="typePreview.key" :request="typePreview" :platform="snap.platform" />
   <Toasts />
   <ConfirmationDialog />
+  <FeedbackDialog />
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
   <ContextMenu />
   <template v-if="opened">
@@ -812,12 +848,13 @@ onBeforeUnmount(() => {
   gap: var(--space-sm);
   margin: var(--space-sm) var(--space-xl) 0;
   padding: var(--space-sm) var(--space-sm-md) var(--space-sm) var(--space-md);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--danger) 9%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 28%, transparent);
-  color: var(--danger);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--warning) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 26%, transparent);
+  color: var(--text);
   font-size: var(--text-sm);
 }
+.disconnect > svg { flex: none; color: var(--warning); }
 .disconnect-text { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-xxs); overflow-wrap: anywhere; }
 @media (max-width: 799px) {
   .disconnect { margin-inline: var(--space-sm); }
@@ -911,8 +948,8 @@ onBeforeUnmount(() => {
    the transition off the resting panels so resize drags follow the pointer. */
 .shell > .slide-enter-active, .shell > .slide-leave-active,
 .shell > .drawer-enter-active, .shell > .drawer-leave-active {
-  transition: margin-left var(--dur-slow) var(--ease), margin-right var(--dur-slow) var(--ease),
-    opacity var(--dur-base) var(--ease);
+  transition: margin-left var(--dur-move) var(--move), margin-right var(--dur-move) var(--move),
+    opacity var(--dur-slow) var(--ease);
 }
 .slide-enter-from, .slide-leave-to {
   margin-right: calc(-1 * var(--inspector-width));
@@ -951,6 +988,5 @@ onBeforeUnmount(() => {
 }
 .shell > .slide-leave-active, .shell > .drawer-leave-active {
   pointer-events: none;
-  transition-duration: var(--dur-base);
 }
 </style>

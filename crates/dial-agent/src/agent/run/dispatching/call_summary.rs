@@ -96,17 +96,18 @@ pub(in crate::agent) fn summarize_todo(a: &Value) -> String {
     let op = a["op"].as_str().unwrap_or("?");
     let count = a["tasks"].as_array().map_or(0, Vec::len);
     let plural = if count == 1 { "" } else { "s" };
-    let index = a["index"]
-        .as_u64()
-        .map(|i| format!(" {i}"))
+    let target = a["match"]
+        .as_str()
+        .map(|needle| format!(" {needle:?}"))
+        .or_else(|| a["index"].as_u64().map(|i| format!(" {i}")))
         .unwrap_or_default();
     match op {
         "set" if count == 0 => "clear".to_owned(),
         "set" => format!("plan {count} task{plural}"),
         "append" => format!("add {count} task{plural}"),
         _ => match a["reason"].as_str() {
-            Some(reason) => format!("{op}{index}: {reason}"),
-            None => format!("{op}{index}"),
+            Some(reason) => format!("{op}{target}: {reason}"),
+            None => format!("{op}{target}"),
         },
     }
 }

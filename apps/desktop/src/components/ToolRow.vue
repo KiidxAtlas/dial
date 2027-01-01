@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import CommandLens from './CommandLens.vue';
+import { researchEvidence } from '../webSearch';
+import SearchEvidence from './SearchEvidence.vue';
 import { coverageHint } from '../commandLens';
 import { approvalActionFor } from '../approvalText';
 import CommandFailure from './CommandFailure.vue';
@@ -12,14 +14,14 @@ import { snapshot } from "../bridge";
 import { addToPrompt, insertInTerminal, showFile } from "../workspace";
 import { relativeTo } from "../paths";
 import { statusText } from '../activityWatch';
-import { compactCommand, namesFile, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
+import { compactCommand, namesFile, plainLabel, resultImages, rowOutcome, structuredSummary, toolTarget } from "../toolFolds";
 import Icon from "./Icon.vue";
 import CodeBlock from "./CodeBlock.vue";
 import GeneratedImage from "./GeneratedImage.vue";
 import FindText from './FindText.vue';
 import type { TextMatch } from '../chatFind';
 
-const props = defineProps<{ tool: ToolEntry; turn?: number | null; openKey: string; standalone?: boolean; rerun?: boolean; recovered?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
+const props = defineProps<{ tool: ToolEntry; turn?: number | null; openKey: string; standalone?: boolean; groupedSearch?: boolean; rerun?: boolean; recovered?: boolean; /** In the opened work: say what it did, and keep the command for when the row opens. */ plain?: boolean; occurrence?: TextMatch; stalled?: boolean }>();
 const interrupted = computed(() => props.stalled && props.tool.state === 'running');
 const open = computed(() => !!props.occurrence || ui.expanded.has(props.openKey));
 // A progress message isn't the outcome of a call lost during replay. A failure that a later
@@ -35,6 +37,8 @@ const label = computed(() => props.tool.label === props.tool.toolId
   ? approvalActionFor(props.tool.toolId) ?? props.tool.label : props.tool.label);
 // Keep the same disclosure for a single call: opening it goes straight to the evidence.
 const compact = computed(() => props.standalone && !open.value && compactCommand(props.tool));
+const brief = computed(() => props.plain && !open.value);
+const briefFile = computed(() => brief.value && !outcome.value && (props.tool.activity === 'edit' || props.tool.activity === 'write'));
 /** A command or check whose call returned but whose own result was not recorded (older
  *  transcripts): the dot stays neutral, as the icon does, so it is not read as a pass. */
 const unrecorded = computed(() => (props.tool.activity === 'run' || props.tool.activity === 'verify')
@@ -86,11 +90,16 @@ const file = computed(() => {
   return path && !/\s/.test(path) && !/^(?:[\\/]|[a-z]:[\\/])/i.test(path) && /[./\\]/.test(path) ? path : null;
 });
 
+/** In the opened work, a screenshot Dial took for itself waits until its row is opened. */
+const images = computed(() => brief.value ? resultImages(props.tool) : props.tool.images);
+const evidence = computed(() => researchEvidence([props.tool]));
+
 /** Retire progress after success, keeping changes visible and the receipt intact. */
 const result = computed(() => {
   const t = props.tool;
   if (interrupted.value) return 'Interrupted';
   if (t.state === 'failed' || t.state === 'unknown') return null;
+  if (evidence.value) return [evidence.value.label, t.search?.intent, t.search?.note && 'See note'].filter(Boolean).join(' · ');
   const coverage = coverageHint(t);
   if (coverage) return coverage;
   const passed = t.outcome === 'commandSucceeded' || t.outcome === 'checkPassed';
@@ -103,21 +112,25 @@ const result = computed(() => {
 </script>
 
 <template>
-  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact, unrecorded, linked }]" :data-tool="tool.key">
+  <div class="tool" :class="[interrupted ? 'unknown' : tool.state, outcome?.tone, { open, compact, brief, unrecorded, linked }]" :data-tool="tool.key">
     <button class="head" :aria-expanded="open" @click="emit('toggle', $event)">
       <span class="status" role="img" :aria-hidden="!!outcome" :aria-label="unrecorded || interrupted ? statusLabel : statusText(tool.state)"
         :title="statusLabel">
         <span v-if="tool.state === 'running' && !interrupted" class="spinner run-spin" />
+        <Icon v-else-if="briefFile" class="file-mark" name="file" :size="14" />
         <Icon v-else-if="outcome?.tone === 'failed'" name="cross" :size="12" />
         <Icon v-else-if="tool.state === 'succeeded' && (tool.outcome === 'commandSucceeded' || tool.outcome === 'checkPassed')" name="check" :size="12" />
         <span v-else class="dot" />
       </span>
-      <span v-if="compact" class="label" :title="target">{{ tool.activity === 'verify' ? 'Ran a check' : 'Ran a command' }}</span>
+      <span v-if="brief" class="label" :title="target">{{ plainLabel(tool) }}</span>
+      <span v-else-if="compact" class="label" :title="target">{{ tool.activity === 'verify' ? 'Ran a check' : 'Ran a command' }}</span>
       <template v-else>
         <span class="label" :title="label !== tool.label ? tool.label : undefined"><FindText v-if="occurrence?.field === 'label'" :text="tool.label" :match="occurrence" /><template v-else>{{ label }}</template></span>
-        <span v-if="target" class="target mono truncate" :title="target">{{ target }}</span>
+        <!-- A pointer shortcut; the keyboard reaches the same action as "Open file" in the details. -->
+        <span v-if="target && file" class="target mono truncate opens" :title="`Open ${file}`" @click.stop="showFile(file, null, ($event.currentTarget as HTMLElement).closest('button') ?? undefined)">{{ target }}</span>
+        <span v-else-if="target" class="target mono truncate" :title="target">{{ target }}</span>
       </template>
-      <span v-if="outcome" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
+      <span v-if="outcome && !(brief && !rerun && outcome.tone === 'passed')" class="badge" :class="outcome.tone">{{ outcome.label }}</span>
       <Icon class="chevron" name="chevronRight" :size="12" />
     </button>
     <CommandFailure v-if="!open && !recovered && outcome?.tone === 'failed'" :tools="[tool]" />
@@ -125,8 +138,8 @@ const result = computed(() => {
       <span class="elbow">⎿</span>
       <span class="truncate" :title="result">{{ result }}</span>
     </div>
-    <div v-if="tool.images.length" class="images">
-      <GeneratedImage v-for="path in tool.images" :key="path" :path="path" />
+    <div v-if="images.length" class="images">
+      <GeneratedImage v-for="path in images" :key="path" :path="path" :compact="plain" />
     </div>
     <Reveal>
     <div v-if="open" class="details">
@@ -152,6 +165,13 @@ const result = computed(() => {
         :max-height="200"
       />
       <div v-if="tool.output && occurrence?.field === 'output'" class="search-block"><small>{{ tool.output.caption }}</small><pre><FindText :text="tool.output.text" :match="occurrence" /></pre></div>
+      <div v-else-if="evidence" :key="`sources:${openKey}`" class="receipt">
+        <SearchEvidence v-if="standalone || !groupedSearch" :evidence="evidence" />
+        <details v-if="tool.output">
+          <summary>Full search output</summary>
+          <CodeBlock :caption="tool.output.caption" :text="tool.output.text" :max-height="240" />
+        </details>
+      </div>
       <CommandLens v-else-if="tool.output" :key="openKey" :tool="tool">
         <CodeBlock
           :caption="tool.output.caption"
@@ -185,6 +205,9 @@ const result = computed(() => {
 .tool.passed { --tone: var(--success); }
 .tool.unrecorded { --tone: var(--text-faint); }
 .tool.compact { --tone: var(--text-muted); }
+.brief .label { font-size: var(--text-ui); font-weight: 450; color: var(--text-muted); }
+.brief .head:hover .label { color: var(--text-strong); }
+.file-mark { color: var(--accent); }
 .compact .label { color: var(--tone); font-size: var(--text-sm); font-weight: 450; }
 .head {
   display: flex;
@@ -249,6 +272,8 @@ const result = computed(() => {
   font-size: var(--text-mono, 12px);
   color: var(--text-faint);
 }
+.target.opens { flex: 0 1 auto; }
+.target.opens:hover { color: var(--text-strong); text-decoration: underline; text-underline-offset: 3px; }
 .head:hover .target, .tool.open .target { color: var(--text-muted); }
 .badge {
   flex: 0 0 auto;
@@ -325,6 +350,8 @@ const result = computed(() => {
 .details :deep(.code-head .copy) { font: inherit; text-transform: none; }
 .details :deep(.code-block pre) { padding: var(--space-sm-md) var(--space-md); font-size: var(--text-xs); line-height: 1.55; }
 .details :deep(.code-block pre.plain) { color: var(--text); }
+.receipt summary { width: fit-content; cursor: pointer; font-size: var(--text-xs); color: var(--text-muted); }
+.receipt summary:focus-visible { outline: 1px solid var(--focus-border); outline-offset: 1px; }
 .arguments { font-size: var(--text-xs); }
 .arguments dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: var(--space-xxs) var(--space-md); margin: 0; }
 .arguments dt { color: var(--text-muted); }

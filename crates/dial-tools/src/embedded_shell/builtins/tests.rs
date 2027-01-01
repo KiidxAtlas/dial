@@ -51,6 +51,7 @@ pub(super) fn run(f: RunFn, cwd: &Path, args: &[&str], stdin: &str) -> (i32, Str
             stdin: &mut input,
             stdout: &mut out,
             stderr: &mut err,
+            fds: &[],
             declined: None,
         },
         &args,
@@ -142,6 +143,119 @@ fn declined_program_feeding_a_read_loop_does_not_hang() {
         result.recv_timeout(std::time::Duration::from_secs(30)),
         Ok(0)
     );
+}
+
+/// Runs `script` in its own host process, as a command does: the runtime decides whether it can
+/// hang, and descriptors opened by other tests must not be visible as `/dev/fd/N`.
+/// Returns `None` when it is still running after 30 seconds.
+fn run_on_host(dir: &Path, script: &str) -> Option<i32> {
+    use crate::embedded_shell::{HOST_ARG, host_exe};
+    let cwd = dir.display().to_string().replace('\'', r"'\''");
+    let path = dir.join("script.sh");
+    std::fs::write(&path, format!("cd '{cwd}' || exit 3\n{script}")).unwrap();
+    let mut host = std::process::Command::new(host_exe().unwrap())
+        .arg(HOST_ARG)
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = host.try_wait().unwrap() {
+            return status.code();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    host.kill().unwrap();
+    host.wait().unwrap();
+    None
+}
+
+/// A loop, group or function that writes more than a pipe holds needs its reader running.
+#[test]
+fn compound_pipeline_stages_run_alongside_their_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big"), "0123456789abcde\n".repeat(20_000)).unwrap();
+    for (name, script) in [
+        (
+            "loop",
+            "[ $(for i in 1 2 3; do cat big; done | wc -l) -eq 60000 ]",
+        ),
+        (
+            "group",
+            "[ $({ cat big; cat big; } | grep -c abc) -eq 40000 ]",
+        ),
+        ("subshell", "[ $( (cat big; cat big) | wc -l) -eq 40000 ]"),
+        (
+            "function",
+            "f() { cat big; cat big; }; [ $(f | wc -l) -eq 40000 ]",
+        ),
+        (
+            "middle",
+            "[ $(cat big | while read -r l; do echo \"$l\"; done | wc -l) -eq 20000 ]",
+        ),
+        (
+            "nested",
+            "x=$(for a in 1 2; do n=$(for b in 1 2; do cat big; done | grep -c abc); echo $n; done | sort -u); [ \"$x\" = 40000 ]",
+        ),
+        (
+            "early reader exit",
+            "[ \"$(while :; do echo y; done | head -1)\" = y ]",
+        ),
+        (
+            "status",
+            "for i in 1; do exit 4; done | cat; [ \"${PIPESTATUS[0]}\" = 4 ]",
+        ),
+        ("exit stays inside", "true | { exit 5; }; [ $? -eq 5 ]"),
+        ("builtin exit stays inside", "true | exit 6; [ $? -eq 6 ]"),
+        ("variables stay inside", "v=1; { v=2; } | cat; [ $v = 1 ]"),
+    ] {
+        assert_eq!(run_on_host(dir.path(), script), Some(0), "{name}: {script}");
+    }
+}
+
+/// An unfinished background stage ends with its job, and does not keep the shell from exiting.
+#[cfg(unix)]
+#[test]
+fn background_compound_stages_end_with_their_job_or_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, script) in [
+        (
+            "killed",
+            "while :; do /bin/sleep 0.1; done | cat & sleep 0.3; kill %1; wait %1; true",
+        ),
+        (
+            "shell exit",
+            "while :; do /bin/sleep 0.1; done | cat & true",
+        ),
+        (
+            "unread substitution",
+            "true <(while :; do /bin/sleep 0.1; done)",
+        ),
+    ] {
+        assert_eq!(run_on_host(dir.path(), script), Some(0), "{name}: {script}");
+    }
+}
+
+/// `<(…)` names a descriptor of the shell, which every bundled reader must resolve.
+#[test]
+fn bundled_commands_read_process_substitutions() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big"), "0123456789abcde\n".repeat(20_000)).unwrap();
+    for script in [
+        "printf 'a\\n' > f; diff <(echo a) f",
+        "diff <(echo a) <(echo b) > /dev/null; [ $? -eq 1 ]",
+        "diff <(cat big) big && diff big <(cat big)",
+        "[ \"$(cat <(echo a) <(echo b))\" = \"$(printf 'a\\nb')\" ]",
+        "[ $(grep -c a <(echo a)) = 1 ]",
+        "[ \"$(sort <(echo b; echo a))\" = \"$(printf 'a\\nb')\" ]",
+        "[ \"$(head -c 1 <(echo ab))\" = a ] && [ \"$(tail -n 1 <(echo a; echo b))\" = b ]",
+        "[ $(cat big | wc -l) -eq $(for i in 1; do wc -l < <(cat big); done) ]",
+        "echo hi | tee >(cat > copy) > /dev/null; for i in 1 2 3 4 5 6 7 8 9; do [ -s copy ] && break; sleep 0.2; done; [ \"$(cat copy)\" = hi ]",
+        "cat /dev/fd/77 2>err; [ $? -eq 1 ] && [ -s err ]",
+    ] {
+        assert_eq!(run_on_host(dir.path(), script), Some(0), "{script}");
+    }
 }
 
 /// Common options that the agent's own checks use: `grep -x/-w/-s`, `cp -f`, `mv -f`, `rm -R`,

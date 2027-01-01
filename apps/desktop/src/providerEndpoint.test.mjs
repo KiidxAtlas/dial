@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkEndpoint, editedTable, endpointForm, endpointTable, isLocalHost, localEndpoint, testProviderId, testResult } from "./providerEndpoint.ts";
+import { checkEndpoint, editedTable, endpointForm, endpointTable, isLocalHost, localEndpoint, localServers, testProviderId, testResult } from "./providerEndpoint.ts";
 
 const form = { id: "my-proxy", label: "", baseUrl: "https://proxy.example.com/v1/", protocol: "chat-completions", apiKeyEnv: "", allowInsecure: false };
 
@@ -59,12 +59,16 @@ test("connection test wording from provider_status, with a model-count fallback"
     [status("not-set-up"), false, "Not set up"],
     [status("disabled"), false, "Turned off in the configuration"],
     [status("weird", "x"), false, "weird: x"],
-    // Older engines: no `checked.provider_status`; catalog-only rows do not count.
-    [{ models: [{ provider: "p", sources: ["listed"] }, { provider: "p" }, { provider: "p", sources: ["catalog"] }, { provider: "q" }] }, true, "✓ 2 models"],
+    [status("cached", "", 3), null, /Cached catalog · 3 models. Connection not confirmed/],
+    [status("ready"), null, /Configured. Connection not confirmed/],
+    [{ models: [{ provider: "p", sources: ["catalog"] }] }, null, /Catalog only/],
+    [{ models: [{ provider: "p", sources: ["configured"] }] }, null, /Known models/],
+    [{ models: [{ provider: "p", sources: ["listing"] }, { provider: "p" }, { provider: "p", sources: ["catalog"] }, { provider: "q" }] }, null, "1 model listed. Connection not confirmed."],
     [{ models: [{ provider: "q" }], checked: { providers: 1 } }, false, "No models found"],
     [{}, false, "No models found"],
     // Newer engine that did not probe this id (not applied yet).
-    [{ models: [], checked: { provider_status: [{ id: "q", state: "ok" }] } }, false, /did not check/],
+    [{ models: [], checked: { provider_status: [{ id: "q", state: "ok" }] } }, null, /did not check/],
+    [{ checked: { provider_status: [{ id: "p", state: "cached", models: 4 }, { id: "p", state: "reachable" }] } }, true, /no models were listed/],
     // One id reported twice: the healthy record wins over the failed one.
     [{ models: [], checked: { provider_status: [{ id: "p", state: "unavailable", models: 0 }, { id: "p", state: "ok", models: 4 }] } }, true, "✓ Connected · 4 models"],
   ]) {
@@ -76,6 +80,18 @@ test("connection test wording from provider_status, with a model-count fallback"
   assert.equal(testProviderId("api-key:openai"), "openai");
   assert.equal(testProviderId("openai"), "chatgpt");
   assert.equal(testProviderId("anthropic"), "anthropic");
+  assert.equal(testProviderId("api-key:gemini"), "gemini");
+});
+
+test("MLX-Serve needs a live probe; a cached count or Gemini listing is not a running server", () => {
+  for (const [state, running, models] of [["cached", false, 0], ["unavailable", false, 0], ["reachable", true, 2]]) {
+    const servers = localServers({ checked: { provider_status: [
+      { id: "gemini", state: "reachable", models: 8 }, { id: "mlx-serve", state, models: 2 },
+    ] } });
+    const mlx = servers.find(s => s.id === "mlx-serve");
+    assert.deepEqual([mlx.running, mlx.models], [running, models], state);
+    assert.ok(!servers.some(s => s.id === "gemini"));
+  }
 });
 
 test("editing keeps keys the form does not show and drops cleared optional ones", () => {

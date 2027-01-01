@@ -176,7 +176,16 @@ pub const PROBE_ARG: &str = "--dial-private-linux-eval-fence-probe";
 const PROBE_OK: &str = "dial-linux-eval-fence-ok-v1";
 
 fn probe() -> Result<(), String> {
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    // Other crates' test binaries do not handle `PROBE_ARG`, so probe through the `dial` host their
+    // runner supplies. Shipped builds always probe themselves.
+    #[cfg(all(feature = "test-support", not(test)))]
+    let host = std::env::var_os(crate::embedded_shell::HOST_EXE_ENV).map(std::path::PathBuf::from);
+    #[cfg(not(all(feature = "test-support", not(test))))]
+    let host: Option<std::path::PathBuf> = None;
+    let executable = match host {
+        Some(host) => host,
+        None => std::env::current_exe().map_err(|error| error.to_string())?,
+    };
     let mut command = Command::new(executable);
     command.env_clear();
     #[cfg(not(test))]

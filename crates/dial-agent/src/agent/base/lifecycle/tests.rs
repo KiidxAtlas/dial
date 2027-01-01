@@ -96,3 +96,98 @@ fn skill_catalog_and_matched_hint_follow_the_callable_route() {
         }
     });
 }
+
+fn test_skill(name: &str, description: &str) -> super::skills::Skill {
+    super::skills::Skill {
+        name: name.into(),
+        description: description.into(),
+        path: std::path::PathBuf::from(format!("/x/{name}/SKILL.md")),
+        source: super::skills::Scope::User,
+        origin: "Dial",
+    }
+}
+
+#[test]
+fn pick_top_skills_iterates_without_repeats_and_respects_none() {
+    let skills = vec![
+        test_skill("rust-review", "Review Rust code for safety and idioms"),
+        test_skill("debugging", "Diagnose crashes and wrong results"),
+        test_skill("hf-cli", "Hugging Face Hub CLI"),
+        test_skill("cleanup", "Remove dead code"),
+    ];
+
+    // Picks three skills in order, removing each chosen skill from later rounds.
+    let mut seen_choices = Vec::new();
+    let mut replies = ["rust-review", "debugging", "cleanup"].into_iter();
+    let picked = super::pick_top_skills(&skills, "review and debug my Rust code", 3, |q| {
+        seen_choices.push(
+            q.choices
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>(),
+        );
+        replies.next().map(str::to_owned)
+    })
+    .unwrap();
+    assert_eq!(picked, vec!["rust-review", "debugging", "cleanup"]);
+    assert_eq!(seen_choices.len(), 3);
+    assert!(!seen_choices[1].iter().any(|c| c == "rust-review"));
+    assert!(!seen_choices[2].iter().any(|c| c == "debugging"));
+    assert!(seen_choices[0].iter().any(|c| c == "none"));
+
+    // Stops early when the model chooses none.
+    let mut replies = ["rust-review", "none"].into_iter();
+    let picked = super::pick_top_skills(&skills, "review Rust code", 3, |_| {
+        replies.next().map(str::to_owned)
+    })
+    .unwrap();
+    assert_eq!(picked, vec!["rust-review"]);
+
+    // Choosing none on the first round returns Some([]) rather than falling back.
+    let picked = super::pick_top_skills(&skills, "say hi", 3, |_| Some("none".to_owned())).unwrap();
+    assert!(picked.is_empty());
+
+    // Failure on round 1 returns None (caller falls back); failure on round 2 keeps round 1.
+    assert_eq!(
+        super::pick_top_skills(&skills, "anything", 3, |_| None),
+        None
+    );
+    let mut replies = [Some("debugging"), None].into_iter();
+    let picked = super::pick_top_skills(&skills, "crash", 3, |_| {
+        replies.next().flatten().map(str::to_owned)
+    })
+    .unwrap();
+    assert_eq!(picked, vec!["debugging"]);
+}
+
+#[test]
+fn pick_top_skills_avoids_colliding_with_skill_named_none() {
+    let skills = vec![test_skill("none", "Literal skill named none")];
+    let mut seen_none_sentinel = None;
+    let picked = super::pick_top_skills(&skills, "use none", 3, |q| {
+        seen_none_sentinel = q.choices.last().map(|s| (*s).to_owned());
+        Some("none".to_owned())
+    })
+    .unwrap();
+    assert_eq!(seen_none_sentinel.as_deref(), Some("no_skill"));
+    assert_eq!(picked, vec!["none"]);
+}
+
+#[test]
+fn pick_top_skills_respects_custom_limit_and_zero() {
+    let skills = vec![
+        test_skill("alpha", "Alpha skill"),
+        test_skill("bravo", "Bravo skill"),
+        test_skill("charlie", "Charlie skill"),
+    ];
+    assert_eq!(
+        super::pick_top_skills(&skills, "alpha bravo charlie", 0, |_| Some("alpha".into())),
+        None
+    );
+    let mut replies = ["alpha", "bravo", "charlie"].into_iter();
+    let picked = super::pick_top_skills(&skills, "alpha bravo charlie", 2, |_| {
+        replies.next().map(str::to_owned)
+    })
+    .unwrap();
+    assert_eq!(picked, vec!["alpha", "bravo"]);
+}

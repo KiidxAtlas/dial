@@ -8,7 +8,7 @@ fn computer_user_focus_changes_permanently_disarm_background_restoration() {
     let lease = || BackgroundFocusLease {
         previous,
         target,
-        key: 42,
+        key: Some(42),
         activity: [0; 5],
         disarmed: false,
     };
@@ -35,7 +35,7 @@ fn computer_typing_in_the_original_window_does_not_claim_a_user_focus_switch() {
     let mut guard = BackgroundFocusLease {
         previous,
         target,
-        key: 42,
+        key: Some(42),
         activity: [0; 5],
         disarmed: false,
     };
@@ -44,6 +44,29 @@ fn computer_typing_in_the_original_window_does_not_claim_a_user_focus_switch() {
         FocusDecision::Observe
     );
     assert_eq!(guard.observe(target, None, [1; 5]), FocusDecision::Restore);
+}
+
+#[test]
+fn computer_windowless_front_app_restores_and_disarms_on_new_window() {
+    let previous = ProcessSerialNumber { high: 0, low: 7 };
+    let target = ProcessSerialNumber { high: 0, low: 8 };
+    let mut guard = BackgroundFocusLease {
+        previous,
+        target,
+        key: None,
+        activity: [0; 5],
+        disarmed: false,
+    };
+    assert_eq!(
+        guard.observe(previous, None, [1; 5]),
+        FocusDecision::Observe
+    );
+    assert_eq!(guard.observe(target, None, [1; 5]), FocusDecision::Restore);
+    assert_eq!(
+        guard.observe(previous, Some(50), [1; 5]),
+        FocusDecision::Disarm
+    );
+    assert_eq!(guard.observe(target, None, [1; 5]), FocusDecision::Disarm);
 }
 
 #[test]

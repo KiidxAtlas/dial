@@ -17,7 +17,7 @@ use std::thread;
 
 /// Keys each `skill_action` accepts; anything else is refused rather than ignored.
 const ACTION_KEYS: &[&str] = &[
-    "action", "name", "spec", "path", "scope", "dry_run", "update", "confirm",
+    "action", "name", "spec", "path", "scope", "dry_run", "update", "disabled", "confirm",
 ];
 
 /// The one skill change running at a time.
@@ -226,7 +226,13 @@ fn change_request(params: &Value) -> Result<Change> {
         "enable" => (with(["enable", &name("name")?], &scope), false),
         "disable" => (with(["disable", &name("name")?], &scope), true),
         "remove" => (vec!["remove".to_owned(), name("name")?], true),
-        "install" => (with(["install", &name("spec")?], &scope), true),
+        "install" => {
+            let mut words = with(["install", &name("spec")?], &scope);
+            if flag("disabled")? {
+                words.push("--disabled".to_owned());
+            }
+            (words, true)
+        }
         "update" => match string_field(params, "name")? {
             None => (vec!["update".to_owned()], true),
             Some(_) => (vec!["update".to_owned(), name("name")?], true),

@@ -420,7 +420,7 @@ fn guarded_http_cancellation_interrupts_stalled_headers_and_body_and_closes_sock
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (closed_tx, closed_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
+            let mut socket = crate::tools::testkit::accept(&listener);
             socket
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

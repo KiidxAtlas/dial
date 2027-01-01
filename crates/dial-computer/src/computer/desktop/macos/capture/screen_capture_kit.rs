@@ -25,7 +25,7 @@ use crate::computer::desktop::{
     control,
     error::{CoreResult, DesktopError},
     frame::MAX_COMPOSITE_PIXELS,
-    native_helper::HelperDirectory,
+    macos::native_helper::HelperDirectory,
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -151,6 +151,51 @@ pub(crate) fn classify_sound(
         &output.stdout,
         samples.len() as u64 * 1000 / u64::from(crate::tools::fs::system::screen::AUDIO_RATE),
     )
+}
+
+/// Runs Apple's on-device Vision text recognizer via `dial-capture-helper ocr`.
+pub(crate) fn ocr_png(
+    png: &[u8],
+    width: u32,
+    height: u32,
+) -> CoreResult<crate::computer::desktop::types::OcrResult> {
+    if HELPER.is_empty() {
+        return Err(DesktopError::unsupported(
+            "macOS Vision OCR helper is unavailable",
+        ));
+    }
+    let directory = HelperDirectory::create("dial-ocr")?;
+    let executable = directory.write("dial-capture-helper", HELPER, 0o700)?;
+    let mut child = crate::platform::process::spawn(
+        Command::new(executable)
+            .arg("ocr")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|error| {
+        DesktopError::internal(format!("could not start macOS Vision OCR: {error}"))
+    })?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| DesktopError::internal("macOS Vision OCR helper has no stdin"))?;
+    let png_owned = png.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&png_owned));
+    let output = child
+        .wait_with_output()
+        .map_err(|error| DesktopError::internal(format!("macOS Vision OCR failed: {error}")))?;
+    let _ = writer.join();
+    if !output.status.success() {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        return Err(DesktopError::internal(format!(
+            "macOS Vision OCR failed ({}): {}",
+            output.status,
+            reason.trim().chars().take(200).collect::<String>()
+        )));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    crate::computer::desktop::ocr::parse_normalized_vision_json(&raw, width, height)
 }
 
 /// Start the helper in system-audio mode (see `helper.m`): raw 16 kHz mono s16le PCM on stdout,

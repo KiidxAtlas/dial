@@ -27,7 +27,7 @@ pub const MAX_DESCRIPTION_CHARS: usize = 1024;
 const HEAD_BYTES: usize = 16 * 1024;
 /// A full document includes frontmatter in addition to its bounded Markdown body.
 pub(crate) const MAX_SKILL_BYTES: usize = HEAD_BYTES + MAX_BODY_BYTES;
-const MAX_SKILLS_PER_DIR: usize = 256;
+const MAX_SKILLS_PER_DIR: usize = 2048;
 const CATALOG_BUDGET_CHARS: usize = 4000;
 const CATALOG_DESCRIPTION_CHARS: usize = 200;
 const MAX_LISTED_FILES: usize = 200;
@@ -487,15 +487,51 @@ pub fn catalog_block(skills: &[Skill]) -> String {
     out
 }
 
-/// One line naming up to three skills that share words with the prose of the user's message: every
-/// word of the skill's name, or at least [`HINT_DESCRIPTION_WORDS`] distinctive words from its
-/// description. Words of the coding task itself ([`TASK_WORDS`]: "verify", "behavior", "wrong",
-/// "test") occur in most requests, so they never count as description overlap: an ordinary bug
-/// report shares them with a debugging skill, and the hint would cost a skill load on a small fix.
-/// Deterministic word overlap only: the model still decides whether a skill applies. Returns
-/// `None` when nothing matches, so ordinary prompts get no hint. `skill_offered` distinguishes a
-/// directly callable skill loader from one that needs an explicit tools load first.
+/// Most skills named in one `Skill hint:` line.
+pub const MAX_HINT_SKILLS: usize = 3;
+
+/// Format one `Skill hint:` line for the chosen skill `names`, returning `None` when empty.
+/// `skill_offered` distinguishes a directly callable skill loader from one that needs an explicit
+/// tools load first.
+pub fn format_hint(names: &[&str], skill_offered: bool) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let how = if skill_offered {
+        "use `skill` action=load in the same response as your first reads when batching is allowed"
+    } else {
+        "use `tools` action=load with names:[\"skill\"] alongside your first reads when batching is allowed, then use `skill` action=load in the next request"
+    };
+    Some(format!(
+        "Skill hint: {} may match this request. If a matching skill covers substantial multi-step work, {how}.",
+        names.join(", ")
+    ))
+}
+
+/// One line naming up to [`MAX_HINT_SKILLS`] skills that share words with the prose of the user's
+/// message: every word of the skill's name, or at least [`HINT_DESCRIPTION_WORDS`] distinctive
+/// words from its description. Words of the coding task itself ([`TASK_WORDS`]: "verify",
+/// "behavior", "wrong", "test") occur in most requests, so they never count as description
+/// overlap: an ordinary bug report shares them with a debugging skill, and the hint would cost a
+/// skill load on a small fix. Ties among matching descriptions favor tighter overlap over long,
+/// keyword-heavy descriptions. Deterministic word overlap only: the model still decides whether a
+/// skill applies. Returns `None` when nothing matches, so ordinary prompts get no hint.
+/// `skill_offered` distinguishes a directly callable skill loader from one that needs an explicit
+/// tools load first.
 pub fn match_hint(skills: &[Skill], text: &str, skill_offered: bool) -> Option<String> {
+    match_hint_limit(skills, text, skill_offered, MAX_HINT_SKILLS)
+}
+
+/// Like [`match_hint`], naming at most `max_hints` skills (or returning `None` when `max_hints == 0`).
+pub fn match_hint_limit(
+    skills: &[Skill],
+    text: &str,
+    skill_offered: bool,
+    max_hints: usize,
+) -> Option<String> {
+    if max_hints == 0 {
+        return None;
+    }
     const STOP: &[&str] = &[
         "with", "this", "that", "from", "when", "your", "into", "about", "should", "will", "need",
         "make", "have", "what", "them", "they", "some", "also", "than", "then",
@@ -510,37 +546,39 @@ pub fn match_hint(skills: &[Skill], text: &str, skill_offered: bool) -> Option<S
     };
     let asked: std::collections::BTreeSet<String> =
         dial_core::prose::words(text).filter(keep).collect();
-    let mut hits: Vec<(usize, &Skill)> = skills
+    let mut hits: Vec<(bool, usize, usize, &Skill)> = skills
         .iter()
         .filter_map(|skill| {
             let name = words(&skill.name);
             let named = !name.is_empty() && name.is_subset(&asked);
+            let desc_words = words(&skill.description);
             let description = asked
-                .intersection(&words(&skill.description))
+                .intersection(&desc_words)
                 .filter(|word| !TASK_WORDS.contains(&word.as_str()))
                 .count();
-            (named || description >= HINT_DESCRIPTION_WORDS)
-                .then_some((2 * usize::from(named) + description, skill))
+            (named || description >= HINT_DESCRIPTION_WORDS).then_some((
+                named,
+                description,
+                desc_words.len().max(1),
+                skill,
+            ))
         })
         .collect();
     if hits.is_empty() {
         return None;
     }
-    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    hits.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| (b.1 * a.2).cmp(&(a.1 * b.2)))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.3.name.cmp(&b.3.name))
+    });
     let names: Vec<&str> = hits
         .iter()
-        .take(3)
-        .map(|(_, skill)| skill.name.as_str())
+        .take(max_hints)
+        .map(|(_, _, _, skill)| skill.name.as_str())
         .collect();
-    let how = if skill_offered {
-        "use `skill` action=load in the same response as your first reads when batching is allowed"
-    } else {
-        "use `tools` action=load with names:[\"skill\"] alongside your first reads when batching is allowed, then use `skill` action=load in the next request"
-    };
-    Some(format!(
-        "Skill hint: {} may match this request. If a matching skill covers substantial multi-step work, {how}.",
-        names.join(", ")
-    ))
+    format_hint(&names, skill_offered)
 }
 
 /// Distinctive shared description words that suggest a skill the request does not name.

@@ -54,6 +54,15 @@ fn tool_list_is_well_formed() {
             "types_update_item",
         ]
     );
+    let browser_shot = tools
+        .iter()
+        .find(|t| t["name"] == "browser_screenshot")
+        .unwrap();
+    assert_eq!(browser_shot["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        browser_shot["inputSchema"]["properties"]["viewport"]["enum"],
+        json!(["desktop", "tablet", "phone", "panel"])
+    );
     let screenshot = tools
         .iter()
         .find(|t| t["name"] == "types_screenshot")
@@ -557,4 +566,52 @@ fn desktop_settings_list_filters_and_hides_credentials() {
         desktop::list_settings(&rows, &json!({"tab": "nowhere"}))
             .starts_with("No setting matches. Tabs: Common")
     );
+}
+
+#[test]
+fn screenshot_viewport_defaults_to_desktop_and_validates_overrides() {
+    for (args, expected) in [
+        (json!({}), ScreenshotViewport::Desktop),
+        (json!({"viewport": "desktop"}), ScreenshotViewport::Desktop),
+        (json!({"viewport": "tablet"}), ScreenshotViewport::Tablet),
+        (json!({"viewport": "phone"}), ScreenshotViewport::Phone),
+        (json!({"viewport": "panel"}), ScreenshotViewport::Panel),
+        (
+            json!({"width": 1440, "height": 900}),
+            ScreenshotViewport::Custom {
+                width: 1440,
+                height: 900,
+            },
+        ),
+    ] {
+        assert_eq!(
+            parse_screenshot_viewport(&args).unwrap(),
+            expected,
+            "{args}"
+        );
+    }
+    assert_eq!(ScreenshotViewport::Desktop.size(), Some((1280.0, 800.0)));
+    assert_eq!(ScreenshotViewport::Tablet.size(), Some((820.0, 1180.0)));
+    assert_eq!(ScreenshotViewport::Phone.size(), Some((390.0, 844.0)));
+    assert_eq!(ScreenshotViewport::Panel.size(), None);
+    assert_eq!(
+        ScreenshotViewport::Custom {
+            width: 1440,
+            height: 900
+        }
+        .size(),
+        Some((1440.0, 900.0))
+    );
+    for invalid in [
+        json!({"viewport": "widescreen"}),
+        json!({"viewport": 123}),
+        json!({"width": 1280}),
+        json!({"height": 800}),
+        json!({"width": 100, "height": 800}),
+        json!({"width": 1280, "height": 100}),
+        json!({"width": 4000, "height": 800}),
+        json!({"viewport": "desktop", "width": 1280, "height": 800}),
+    ] {
+        assert!(parse_screenshot_viewport(&invalid).is_err(), "{invalid}");
+    }
 }

@@ -51,6 +51,8 @@ fn schema() -> Vec<Value> {
                "constraints": {"anyOf": [{"type": "boolean"}, {"const": "auto"}]}, "default": true}),
         json!({"path": "memory.semantic.embedding_model", "tab": "Memory", "kind": "Choice([...])",
                "constraints": {"suggestions": [["nomic-embed-text", "nomic · 768 dims"]]}, "default": ""}),
+        json!({"path": "web.search_provider", "tab": "Tools", "kind": "Choice([...])",
+               "constraints": {"suggestions": [["auto", "Automatic"], ["kagi", "Kagi"]]}, "default": "auto"}),
         json!({"path": "sandbox.extra_write", "tab": "Safety", "kind": "StringList",
                "constraints": {"items": {"type": "string"}, "type": "array"}, "default": []}),
         json!({"path": "providers", "tab": "Connections", "kind": "Toml",
@@ -73,7 +75,7 @@ fn every_kind_gets_its_control() {
     };
     assert_eq!(
         page.settings.len(),
-        18,
+        19,
         "an entry without a path is skipped"
     );
     assert_eq!(
@@ -113,6 +115,13 @@ fn every_kind_gets_its_control() {
         Control::Text {
             suggestions: vec![choice("nomic-embed-text", "nomic · 768 dims")],
             hint: TextHint::Plain,
+        }
+    );
+    // The engine's own list, not the short fallback for older engines.
+    assert_eq!(
+        control("web.search_provider"),
+        Control::Select {
+            options: vec![choice("auto", "Automatic"), choice("kagi", "Kagi")],
         }
     );
     assert_eq!(control("sandbox.extra_write"), Control::List);

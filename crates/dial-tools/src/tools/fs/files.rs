@@ -42,6 +42,8 @@ impl Workspace {
         let offset = opt_u64(args, "offset").ok()?;
         let limit = opt_u64(args, "limit").ok()?;
         if selector.raw
+            || present(args, "raw")
+            || present(args, "max_chars")
             || offset == Some(0)
             || limit == Some(0)
             || (offset.is_some() && selector.selects_lines())
@@ -413,6 +415,15 @@ struct RawCoverage {
 }
 
 impl ReadCoverage {
+    /// Whether everything requested was shown; `None` when the reader did not say.
+    fn complete(&self) -> Option<bool> {
+        match self.receipt()["status"].as_str() {
+            Some("complete") => Some(true),
+            None | Some("unknown") => None,
+            Some(_) => Some(false),
+        }
+    }
+
     fn receipt(&self) -> Value {
         match self {
             Self::Web(receipt) => receipt.clone(),
@@ -485,6 +496,47 @@ fn exact_byte_recovery(
     }
 }
 
+/// Only accept the web flag as a text selector when every original target names a
+/// local source file. Never append `:raw`: a literal sibling could win resolution.
+pub(in crate::tools) fn local_raw_compatible(ws: &Workspace, args: &Value) -> bool {
+    let Some(raw) = args["raw"].as_bool() else {
+        return false;
+    };
+    if present(args, "format")
+        || present(args, "retain")
+        || (present(args, "fetch") && args["fetch"] != false)
+        || (raw && (args["structural_context"] == true || args["widen"] == true))
+    {
+        return false;
+    }
+    if present(args, "paths") {
+        return batch_targets(args).is_ok_and(|targets| {
+            targets
+                .into_iter()
+                .all(|path| local_raw_target(ws, path, raw))
+        });
+    }
+    req_str(args, "path").is_ok_and(|path| local_raw_target(ws, path, raw))
+}
+
+fn local_raw_target(ws: &Workspace, path: &str, raw: bool) -> bool {
+    let Ok(input) = ws.expand_file_handle(path) else {
+        return false;
+    };
+    if input.contains("://") || super::media::is_media_target(&input) {
+        return false;
+    }
+    let Ok((path, selector)) = select::split_target(ws, &input) else {
+        return false;
+    };
+    (raw || !selector.raw)
+        && selector.symbols.is_empty()
+        && !crate::llm::images::is_image(Path::new(path))
+        && super::documents::kind(path).is_none()
+        && ws.resolve_read(path).is_ok_and(|p| p.is_file())
+        && super::binary::sniff(ws, path).is_none()
+}
+
 /// The byte budget of one read: the caller's model-facing limit, lowered by an explicit `budget`.
 pub(in crate::tools) fn read_budget(args: &Value, limit: usize) -> Result<usize, String> {
     match opt_u64(args, "budget")? {
@@ -499,19 +551,23 @@ pub(in crate::tools) fn read_tool_streaming(
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
 ) -> Result<String, String> {
-    read_output(ws, args, cancel, budget).map(|output| output.text)
+    read_output(ws, args, cancel, budget, None).map(|output| output.text)
 }
+
+/// Initial unqualified text reads in compact mode use a quarter of the normal 48 KiB ceiling.
+pub(in crate::tools) const COMPACT_TEXT_PAGE: usize = 12 * 1024;
 
 pub(in crate::tools) fn read_output(
     ws: &Workspace,
     args: &Value,
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
+    text_page: Option<usize>,
 ) -> Result<crate::tools::ToolOutput, String> {
     if present(args, "paths") {
         return read_paths_output(ws, args, cancel, budget);
     }
-    let (text, coverage) = read_one(ws, args, cancel, budget)?;
+    let (text, coverage) = read_one(ws, args, cancel, budget, text_page)?;
     let mut output = crate::tools::ToolOutput::ok(text);
     output.data = Some(serde_json::json!({"read_coverage":coverage.receipt()}));
     Ok(output)
@@ -522,16 +578,18 @@ fn read_one(
     args: &Value,
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
+    text_page: Option<usize>,
 ) -> Result<(String, ReadCoverage), String> {
     let mut coverage = ReadCoverage::default();
-    let text = read_target(ws, args, cancel, budget, &mut coverage).map_err(|error| {
-        let Ok(input) = req_str(args, "path") else {
-            return error;
-        };
-        let input = super::outline::plain_path(input);
-        let plain = select::split_selector(input).map_or(input, |(plain, _)| plain);
-        super::suggest::annotate(ws, error, &[plain])
-    })?;
+    let text =
+        read_target(ws, args, cancel, budget, text_page, &mut coverage).map_err(|error| {
+            let Ok(input) = req_str(args, "path") else {
+                return error;
+            };
+            let input = super::outline::plain_path(input);
+            let plain = select::split_selector(input).map_or(input, |(plain, _)| plain);
+            super::suggest::annotate(ws, error, &[plain])
+        })?;
     Ok((text, coverage))
 }
 
@@ -540,6 +598,7 @@ fn read_target(
     args: &Value,
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
+    text_page: Option<usize>,
     coverage: &mut ReadCoverage,
 ) -> Result<String, String> {
     let input = req_str(args, "path")?;
@@ -581,7 +640,7 @@ fn read_target(
             path.to_str()
                 .ok_or("read file URI must decode to a UTF-8 path")?
         );
-        return read_target(ws, &args, cancel, budget, coverage);
+        return read_target(ws, &args, cancel, budget, text_page, coverage);
     }
     if scheme == crate::tools::integrations::resources::Scheme::Artifact {
         use crate::tools::integrations::resources::{ArtifactView, artifact_target};
@@ -718,6 +777,7 @@ fn read_target(
     }
     let limit = limit.min(MAX_READ_LINES);
     let (path_text, mut sel) = select::split_target(ws, input)?;
+    sel.raw |= args["raw"] == true;
     super::outline::resolve_symbols(ws, path_text, &mut sel)?;
     if offset.is_some() && sel.selects_lines() {
         return Err(
@@ -782,6 +842,18 @@ fn read_target(
         return binary.render(ws, path_text, budget);
     }
     let whole = offset.is_none() && !present(args, "limit") && !sel.selects_lines() && !sel.raw;
+    // Page before rendering so coverage, continuation and edit witnesses all describe the
+    // same rows. Explicit requests and the shared budget for `paths` keep their own limits.
+    let budget = if let Some(page) = text_page
+        && whole
+        && !present(args, "budget")
+        && args["fresh"] != true
+        && args["structural_context"] != true
+    {
+        budget.min(page)
+    } else {
+        budget
+    };
     let offset = offset.map_or(1, |value| value.min(usize::MAX as u64) as usize);
     if sel.raw {
         let (text, raw) =
@@ -941,19 +1013,11 @@ impl TargetStatus {
     }
 }
 
-/// Several targets share the byte budget fairly. Each keeps its own selector, and one failed
-/// target does not hide the evidence from the others.
-fn read_paths_outcomes(
-    ws: &Workspace,
-    args: &Value,
-    paths: &Value,
-    cancel: &std::sync::atomic::AtomicBool,
-    budget: usize,
-) -> Result<(String, Vec<TargetOutcome>), String> {
+fn batch_targets(args: &Value) -> Result<Vec<&str>, String> {
     if present(args, "path") {
         return Err("pass either path or paths, not both".into());
     }
-    let targets = paths
+    let targets = args["paths"]
         .as_array()
         .filter(|targets| !targets.is_empty())
         .ok_or("paths must be a non-empty array of path strings")?;
@@ -966,6 +1030,19 @@ fn read_paths_outcomes(
         .iter()
         .map(|target| target.as_str().ok_or("paths must contain only strings"))
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(targets)
+}
+
+/// Several targets share the byte budget fairly. Each keeps its own selector, and one failed
+/// target does not hide the evidence from the others.
+fn read_paths_outcomes(
+    ws: &Workspace,
+    args: &Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    budget: usize,
+) -> Result<(String, Vec<TargetOutcome>), String> {
+    let targets = batch_targets(args)?;
+    let raw = args["raw"] == true;
     let total = budget.min(MAX_READ_PATHS_BYTES);
     // Room for the omitted-target notice and the outcome footer is held back from the rows, so the
     // combined text stays within `total` whichever targets end up omitted.
@@ -1004,7 +1081,13 @@ fn read_paths_outcomes(
         .remove("paths");
     for (index, path) in targets.iter().enumerate() {
         reserved_after -= shares[index];
-        let remaining = rows.saturating_sub(out.len());
+        // Raw rows have no source header. Keep even blank files attributable by position.
+        let header = if raw {
+            format!("[target {}]\n", index + 1)
+        } else {
+            String::new()
+        };
+        let remaining = rows.saturating_sub(out.len() + header.len());
         if let Some(first) = duplicates[index]
             && remaining >= 64
         {
@@ -1040,6 +1123,7 @@ fn read_paths_outcomes(
             }));
             break;
         }
+        out.push_str(&header);
         // What the budget holds beyond the later plans, never below the floor, and always leaving
         // room for the section gap that follows this target.
         let max_room = remaining.saturating_sub(SECTION_GAP.len());
@@ -1053,7 +1137,7 @@ fn read_paths_outcomes(
             .max(floor)
             .min(max_room);
         single["path"] = Value::String(path.to_string());
-        let (status, coverage) = match read_one(ws, &single, cancel, room) {
+        let (status, coverage) = match read_one(ws, &single, cancel, room, None) {
             Ok((text, mut coverage)) => {
                 let (section, cut) = bounded_section(ws, path, &text, room);
                 out.push_str(&section);
@@ -1075,9 +1159,14 @@ fn read_paths_outcomes(
             }
         };
         outcomes.push(TargetOutcome::new(path, status, coverage));
-        out.push_str(SECTION_GAP);
+        if index + 1 < targets.len() {
+            out.push_str(SECTION_GAP);
+        }
     }
-    Ok((out.trim_end().to_string(), outcomes))
+    if !raw {
+        out.truncate(out.trim_end().len());
+    }
+    Ok((out, outcomes))
 }
 
 /// Bytes a target is planned to read, as a size hint: the lines its selector and `offset`/`limit`
@@ -1214,7 +1303,7 @@ pub(in crate::tools) fn read_paths_output(
     cancel: &std::sync::atomic::AtomicBool,
     budget: usize,
 ) -> Result<crate::tools::ToolOutput, String> {
-    let (mut text, outcomes) = read_paths_outcomes(ws, args, &args["paths"], cancel, budget)?;
+    let (mut text, outcomes) = read_paths_outcomes(ws, args, cancel, budget)?;
     let count = |status| {
         outcomes
             .iter()
@@ -1241,6 +1330,21 @@ pub(in crate::tools) fn read_paths_output(
             })
         })
         .collect();
+    // Opening every target is not the same as showing all that was asked of it. `null` means no
+    // target is known to be cut short, but some reader does not report its coverage.
+    let complete = if failed + omitted > 0 {
+        Some(false)
+    } else {
+        outcomes
+            .iter()
+            .map(|target| target.coverage.complete())
+            .min_by_key(|complete| match complete {
+                Some(false) => 0,
+                None => 1,
+                Some(true) => 2,
+            })
+            .flatten()
+    };
     Ok(crate::tools::ToolOutput {
         execution: Default::default(),
         data: Some(serde_json::json!({
@@ -1248,7 +1352,8 @@ pub(in crate::tools) fn read_paths_output(
             "read": read,
             "failed": failed,
             "omitted": omitted,
-            "complete": failed + omitted == 0 && !outcomes.iter().any(|target| matches!(&target.coverage, ReadCoverage::Web(data) if data["status"] == "partial")),
+            "all_opened": failed + omitted == 0,
+            "complete": complete,
         })),
         text,
         is_error: read == 0,
@@ -1626,6 +1731,15 @@ pub(crate) fn write_plan(
     }
     change.authored_whole = true;
     let after = change.after.as_ref().unwrap();
+    if change.mode_changed()
+        && change.before.as_ref().map(|before| before.text.as_str()) == Some(after.as_str())
+    {
+        change.report = Some(format!(
+            "marked {} executable; its content is unchanged",
+            crate::tools::edit::edit_source::display_path(ws.rel(&change.path))
+        ));
+        return Ok(vec![change]);
+    }
     change.report = Some(format!(
         "{} {} supplied bytes ({} lines) to {}{}",
         if change.before.is_some() {

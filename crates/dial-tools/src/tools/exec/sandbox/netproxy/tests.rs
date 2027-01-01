@@ -205,7 +205,7 @@ mod live {
         let address = listener.local_addr().unwrap();
         let rules = rules.clone();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = crate::tools::testkit::accept(&listener);
             let _ = handle(stream, &rules);
         });
         let mut client = TcpStream::connect(address).unwrap();
@@ -247,7 +247,7 @@ mod live {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let thread = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = crate::tools::testkit::accept(&listener);
             let mut received = Vec::new();
             let mut chunk = [0u8; 1024];
             while !received.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -328,7 +328,7 @@ mod live {
         let socket = dir.path().join("s.sock");
         let unix = UnixListener::bind(&socket).unwrap();
         let echo = std::thread::spawn(move || {
-            let (mut stream, _) = unix.accept().unwrap();
+            let mut stream = crate::tools::testkit::accept(&unix);
             let mut buffer = [0u8; 4];
             stream.read_exact(&mut buffer).unwrap();
             stream.write_all(&buffer).unwrap();

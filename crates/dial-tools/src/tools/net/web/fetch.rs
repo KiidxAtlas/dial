@@ -195,18 +195,29 @@ impl Client {
                 .is_some_and(|cancel| cancel.load(Ordering::Acquire))
     }
 
-    /// A scoped client for optional discovery; ordinary fetches and document downloads keep their
-    /// independent limits. Every consumer of this clone shares the same ten-second (or configured
-    /// shorter) deadline, twelve HTTP hops and four MiB body budget.
-    pub(super) fn for_discovery(&self) -> Self {
-        let timeout = self.remaining_timeout().min(Duration::from_secs(10));
+    /// Share cancellation and transport, but scope HTTP cache vetoes to one search.
+    pub(super) fn for_search(&self) -> Self {
+        self.scoped(Arc::new(AtomicU64::new(120)))
+    }
+
+    fn scoped(&self, reuse_secs: Arc<AtomicU64>) -> Self {
         Self {
             agent: self.agent.clone(),
             interrupt: self.interrupt.clone(),
             in_flight: self.in_flight.clone(),
             external_cancel: self.external_cancel.clone(),
             timeout_secs: AtomicU64::new(self.timeout_secs.load(Ordering::Acquire)),
-            reuse_secs: self.reuse_secs.clone(),
+            reuse_secs,
+            discovery: None,
+        }
+    }
+
+    /// A scoped client for optional discovery; ordinary fetches and document downloads keep their
+    /// independent limits. Every consumer of this clone shares the same ten-second (or configured
+    /// shorter) deadline, twelve HTTP hops and four MiB body budget.
+    pub(super) fn for_discovery(&self) -> Self {
+        let timeout = self.remaining_timeout().min(Duration::from_secs(10));
+        Self {
             discovery: Some(Arc::new(Discovery {
                 deadline: Instant::now() + timeout,
                 remaining: Mutex::new(DiscoveryRemaining {
@@ -215,6 +226,7 @@ impl Client {
                     seen: HashSet::new(),
                 }),
             })),
+            ..self.scoped(self.reuse_secs.clone())
         }
     }
 

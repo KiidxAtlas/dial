@@ -121,6 +121,26 @@ fn names_pytest_tests(args: &[&str]) -> bool {
     })
 }
 
+/// Only controller facts authorize shortening a command result. A producer's bounded view is
+/// still eligible for preview when capture and retention succeeded, but not for noise filtering.
+pub(in crate::agent) fn successful_command(output: &ToolOutput) -> bool {
+    !output.is_error
+        && ToolStatus::from_output(output) == ToolStatus::Ok
+        && output.execution.effects != Effects::Unknown
+        && output.execution.process.as_ref().is_some_and(|process| {
+            process.started
+                && process.exit_code == Some(0)
+                && process.signal.is_none()
+                && !process.timed_out
+                && !process.cancelled
+                && process.output_complete
+        })
+        && output.execution.output.as_ref().is_none_or(|integrity| {
+            integrity.capture == Completeness::Complete
+                && integrity.retention != Completeness::Partial
+        })
+}
+
 /// Remove only recognized progress, never infer success from printed prose.
 /// `artifact` must identify the caller-retained complete result. Partial presentations cannot be
 /// filtered here because this helper has no artifact store with which to recover missing lines.
@@ -130,23 +150,14 @@ pub(in crate::agent) fn compact_command(
     artifact: Option<&str>,
 ) -> Option<String> {
     let artifact = artifact.filter(|uri| !uri.trim().is_empty())?;
-    let process = output.execution.process.as_ref()?;
     if !matches!(call.name.as_str(), "bash" | "bg")
         || output.text.len() <= MIN_COMMAND_BYTES
-        || output.is_error
-        || ToolStatus::from_output(output) != ToolStatus::Ok
-        || output.execution.effects == Effects::Unknown
-        || !process.started
-        || process.exit_code != Some(0)
-        || process.signal.is_some()
-        || process.timed_out
-        || process.cancelled
-        || !process.output_complete
-        || output.execution.output.as_ref().is_some_and(|integrity| {
-            integrity.capture != Completeness::Complete
-                || integrity.presentation != Completeness::Complete
-                || integrity.retention == Completeness::Partial
-        })
+        || !successful_command(output)
+        || output
+            .execution
+            .output
+            .as_ref()
+            .is_some_and(|integrity| integrity.presentation != Completeness::Complete)
     {
         return None;
     }

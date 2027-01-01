@@ -112,6 +112,19 @@ export function classifyFailure(message: string | null | undefined, local = fals
   return { kind: 'unknown', summary: 'The model request did not complete.', action: 'Inspect Health & setup or try another configured model.' };
 }
 
+/** A failed turn in a few words. Only causes the message states plainly are named, since any engine
+ *  error can end a turn; the original message is always shown beside this. */
+export function turnFailure(message: string, local = false): { title: string; action?: string } {
+  const { kind, summary, action } = classifyFailure(message, local);
+  if (kind.startsWith('local-')) return { title: summary.replace(/\.$/, ''), action };
+  switch (kind) {
+    case 'auth': return { title: 'The provider rejected your sign-in', action };
+    case 'rate-limit': return { title: 'The provider’s usage limit was reached', action };
+    case 'unavailable': return { title: 'The model can’t be reached right now', action };
+    default: return { title: 'Dial couldn’t finish this answer' };
+  }
+}
+
 /** Suggest up to `limit` configured alternatives within the same locality boundary.
  *  Never suggests a cloud/remote model when the current selection is local. */
 export function verifiedAlternatives(

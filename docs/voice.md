@@ -104,6 +104,9 @@ On macOS, the Companion panel stays above your work across Spaces and full-scree
 the composer to type without raising the main Dial window, or use **Open Companion chat in Dial**
 to switch to the full chat. Drag the handle to move the panel; its native background follows macOS
 Reduce Transparency.
+
+Companion is meant to feel like a cofounder. It draws out rough ideas, says when something is overbuilt, and brings back why you started when a new choice drifts from it. Those reminders come from the conversation, its notes and project memory, so they depend on what was saved. After it has pushed back once, the decision is yours. To give it a different voice, choose or write an [Identity](../apps/desktop/docs/identities.md); its role and voice replace this one.
+
 The floating widget and its Companion chat in the main window show the same conversation, separate from ordinary chats. **Memory** keeps project notes, leads and recent history across restarts. Find completed reports under **Research → Finished**.
 
 Use **Collapse** to shrink Companion to a 124 × 40 pill. Drag the dotted handle to move it.

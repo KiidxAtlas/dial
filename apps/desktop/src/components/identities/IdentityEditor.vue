@@ -134,6 +134,15 @@ async function doDuplicate() {
   }
 }
 
+async function doExport() {
+  if (!full.value) return;
+  try {
+    if (await identityApi.export(props.id)) showToast(`Exported ${full.value.def.name}`);
+  } catch (error) {
+    showToast(`Could not export Identity: ${error}`);
+  }
+}
+
 async function doDelete() {
   if (!full.value) return;
   try {
@@ -282,6 +291,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           </button>
           <button type="button" class="icon-btn" title="Duplicate Identity" aria-label="Duplicate Identity" @click="doDuplicate">
             <Icon name="duplicate" :size="15" />
+          </button>
+          <button type="button" class="icon-btn" title="Export Identity…" aria-label="Export Identity" @click="doExport">
+            <Icon name="download" :size="15" />
           </button>
           <button type="button" class="icon-btn danger" title="Delete Identity" aria-label="Delete Identity" @click="doDelete">
             <Icon name="trash" :size="15" />

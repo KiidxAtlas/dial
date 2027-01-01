@@ -11,7 +11,7 @@ async function open(t, options) {
   page.setDefaultTimeout(6000);
   await page.evaluate(async () => {
     const { ui } = await import('/src/ui.ts');
-    ui.settingsTab = 'integrations';
+    ui.settingsTab = 'computer';
     ui.settingsOpen = true;
   });
   const group = page.locator('section.settings .s-group', { has: page.getByRole('heading', { name: 'Chrome extension', exact: true }) });

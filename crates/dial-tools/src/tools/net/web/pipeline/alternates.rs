@@ -1,8 +1,8 @@
 //! Markdown discovery for HTML pages: `llms.txt` probes, `.md` siblings, and `<link rel="alternate">`
 //! markdown links. Everything here is pure; the pipeline performs the requests.
 
-use super::fetch::{parse_url, resolve_url};
-use super::html::{self, Token};
+use super::super::fetch::{parse_url, resolve_url};
+use super::super::html::{self, Token};
 use std::collections::HashSet;
 
 /// Bound candidate allocation as well as the requests performed by the pipeline.

@@ -15,7 +15,7 @@ local tools together; you can skip setup and still send the message.
 During setup, follow the current tool and phase. Where the downloader reports a size, Dial shows
 bytes and, for known totals, a percentage per transfer. Other installers can show only activity.
 Wait for the readiness check before using the tool. After a failure, review the plan again to retry.
-The Model library tracks the selected download separately from helper setup; use **Cancel** on
+**Local models** tracks the selected download separately from helper setup; use **Cancel** on
 an active model download to stop it. Engine, embedding and capability setups in Desktop also have
 **Cancel**. If a setup has to be stopped before it can clean up, Dial says that an installer it
 started may still be running. In the App panel, **Show log** retains guest setup output
@@ -214,7 +214,18 @@ Ollama uses Homebrew when present. Without it, macOS, Windows and glibc Linux ge
 checksum-verified download into Dial's tools directory. It is about 1.8 GB on Linux and Windows x64
 because it includes GPU libraries. musl Linux points to https://ollama.com/download.
 
-FFmpeg also uses Homebrew when present. Without it, macOS, Linux and Windows (x64 and arm64) get
+Desktop release installers include standalone `ffmpeg` and `ffprobe` for local files. Desktop
+uses them after tools on your PATH, without modifying your shell. The release builds them from
+checksum-pinned FFmpeg source; the source archive, LGPL license and build flags ship in the
+app's `media` resources. Speech transcription still needs whisper.cpp and a model.
+
+When a recording needs local tools, or a recent chat failure names a missing command or a
+`/setup` recipe recognized by the health check, Desktop offers setup above the prompt. Review
+the plan and choose **Install**, or choose **Not now** to continue without it. For manual
+prerequisites, follow the displayed instructions and choose **Check again**. Setup doesn't
+resend a message or retry a failed tool automatically.
+
+Outside the bundle, FFmpeg setup uses Homebrew when present. Without it, macOS, Linux and Windows (x64 and arm64) get
 pinned, checksum-verified `ffmpeg` and `ffprobe` builds in Dial's tools directory. FFmpeg publishes source
 code only, so these are static GPL builds from the
 [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) project, or

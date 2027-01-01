@@ -183,7 +183,7 @@ onMounted(loadAll);
         </template>
       </SRow>
       <SRow label="Image cache" :description="imagesLine || images.error" :status="images.data ? (images.data.expired ? { text: 'Has expired images', kind: 'warn' } : { text: 'Tidy', kind: 'ok' }) : null">
-        <button class="btn btn-secondary" :disabled="images.busy || !images.data?.expired" @click="purgeImages">{{ images.busy ? "Working…" : "Delete expired…" }}</button>
+        <button class="btn btn-danger" :disabled="images.busy || !images.data?.expired" @click="purgeImages">{{ images.busy ? "Working…" : "Delete expired…" }}</button>
         <template v-if="images.data?.store || (images.error && imagesLine)" #below-text>
           <code v-if="images.data?.store" class="path" :title="images.data.store">{{ images.data.store }}</code>
           <p v-if="images.error && imagesLine" role="alert" class="s-error">{{ images.error }}</p>

@@ -129,7 +129,11 @@ pub(super) fn classify_with_reason(
     let Some(text) = classification_text(output, artifacts) else {
         return unverified("complete check output was not available for classification");
     };
-    let incomplete = incomplete_test_reason(&text);
+    let incomplete = incomplete_test_reason(&text).or_else(|| {
+        check
+            .is_some_and(|check| unmatched_node_filter(&check.command, &text))
+            .then_some("no executed test matched the name after `::`; check the test name")
+    });
     let complete = process
         .as_ref()
         .is_some_and(|process| process.started && process.output_complete)
@@ -303,7 +307,7 @@ fn go_compiler_diagnostic(line: &str) -> bool {
 /// Presentation is not exhaustive evidence. Recover complete retained bytes through the bounded
 /// artifact API, never a display link or payload-supplied fact. Oversized/unavailable evidence
 /// remains unverified rather than earning a pass or triggering speculative code repair.
-pub(super) fn classification_text<'a>(
+pub(in crate::agent) fn classification_text<'a>(
     output: &'a crate::runtime::tool_output::ToolOutput,
     artifacts: Option<&crate::storage::artifact::ArtifactStore>,
 ) -> Option<std::borrow::Cow<'a, str>> {
@@ -522,6 +526,19 @@ pub(in crate::agent) fn zero_tests(output: &str) -> bool {
     {
         return true;
     }
+    // Node's summary, in its spec and TAP reporters.
+    let mut node_totals = output
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("ℹ tests ")
+                .or_else(|| line.strip_prefix("# tests "))
+                .and_then(|count| count.trim().parse::<u64>().ok())
+        })
+        .peekable();
+    if node_totals.peek().is_some() && node_totals.all(|count| count == 0) {
+        return true;
+    }
     let testless = output.lines().any(|line| {
         let line = line.trim();
         line.ends_with("[no test files]") || line.ends_with("[no tests to run]")
@@ -545,6 +562,45 @@ pub(in crate::agent) fn zero_tests(output: &str) -> bool {
         })
         .peekable();
     counts.peek().is_some() && counts.all(|n| n == 0)
+}
+
+/// The start of a generated `node --test` command that runs only tests with a given name.
+const NODE_FILTERED: &str = "node --test --test-name-pattern ";
+
+/// Whether a filtered `node --test` run executed nothing. Node reports a file whose tests were all
+/// filtered out as one passing test named after the file, so its summary and zero exit do not show
+/// that the named test exists.
+fn unmatched_node_filter(command: &str, output: &str) -> bool {
+    if !command.starts_with(NODE_FILTERED) {
+        return false;
+    }
+    let files: Vec<String> = crate::agent::safety::approval::shell_words(command)
+        .unwrap_or_default()
+        .iter()
+        // `node --test --test-name-pattern NAME FILE...`
+        .skip(4)
+        .map(|file| file.replace('\\', "/"))
+        .collect();
+    !output.lines().any(|line| {
+        let line = line.trim();
+        let name = if let Some(name) = line.strip_prefix("✔ ") {
+            name.rsplit_once(" (").map_or(name, |(name, _)| name)
+        } else if let Some((number, name)) = line
+            .strip_prefix("ok ")
+            .and_then(|rest| rest.split_once(" - "))
+        {
+            if number.parse::<u64>().is_err() || name.contains(" # SKIP") {
+                return false;
+            }
+            name
+        } else {
+            return false;
+        };
+        let name = name.replace('\\', "/");
+        !files
+            .iter()
+            .any(|file| name == *file || name.ends_with(&format!("/{file}")))
+    })
 }
 
 /// Select a project runner without installing packages or falling back to a different

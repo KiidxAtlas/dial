@@ -34,6 +34,7 @@ pub const EVENTS: &[&str] = &[
     "cached_usage",
     "context_usage",
     "efficiency",
+    "result_review",
     "model_progress",
     "state_node",
     "state_delta",
@@ -109,6 +110,10 @@ pub enum RpcEvent {
     },
     Efficiency {
         report: serde_json::Value,
+    },
+    /// A finished result review, which runs outside the conversation. Advice, never proof.
+    ResultReview {
+        review: serde_json::Value,
     },
     SessionReview {
         session_id: String,

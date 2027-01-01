@@ -72,7 +72,7 @@ Every Dial session of the same user on a machine shares a limit on heavy builds,
 
 ### Progress and typical duration
 
-Waits, `list` and the Desktop Activity panel show a phase such as compiling or testing when Dial recognizes Cargo, Node or pytest output. After three successful runs of the same command in a session, they also show its typical duration. When a build or test step has finished but the job has printed nothing for 15 seconds since, the phase also names what is still running, such as `build finished; still running my-bench, no output for 40s`. A job that has run for more than three times that long and has been quiet for at least a minute is described as a possible stall. Dial never stops a job for this, and none of it is evidence of a result.
+Waits, `list` and the Desktop Activity panel show a phase such as compiling or testing when Dial recognizes Cargo, Node or pytest output. Cargo and Node test runs show running totals, such as `8 of 12 tests passed, 1 failed`; Node announces no total, so only results so far are shown. This also works when the command sends its output to a file Dial can name (`cargo test > run.log`), but not to a file named by a shell variable. While Dial waits, the conversation shows this status, how long the command usually takes and the command itself when it is short, and says when the job has printed nothing for 15 seconds. After three successful runs of the same command in a session, they also show its typical duration. When a build or test step has finished but the job has printed nothing for 15 seconds since, the phase also names what is still running, such as `build finished; still running my-bench, no output for 40s`. A job that has run for more than three times that long and has been quiet for at least a minute is described as a possible stall. Dial never stops a job for this, and none of it is evidence of a result.
 
 ### Stuck jobs
 
@@ -98,7 +98,14 @@ Dial does not stop the job: a long `sleep` or work running on another machine lo
 A session wait without a time limit (`timeout: 0`, or an attended `until_exit` without `timeout`) still returns now and then, so the agent can judge whether the job is worth waiting for:
 
 - After 10 minutes it returns `check-in:` with the job's progress, its latest output and any log files its output is redirected to. The job keeps running and repeating the wait continues it. Later check-ins come after another 20 and 40 minutes of waiting, then hourly. With a known typical duration, none comes before twice that time.
+- In unattended runs, an unlimited plain wait on a command Dial moved to the background checks in after 60 seconds, then after 2, 4 and 8 minutes and so on. It suggests replacing an oversized check with a smaller one. A bounded wait uses its deadline instead of periodic check-ins; actionable events can still end it early. The job keeps running.
 - An `until_exit` wait returns `wait yielded:` when another job's result or a message has been ready for 30 seconds. Other plain waits return for that at once.
+
+Explicit shell background starts report the launcher PID, which can differ from a child server's PID. In unattended Bash sessions without offered or loadable job controls, Dial refuses a detected unjoined `nohup` or `setsid` launch ending in `&` before running any part of the script. Run setup separately and start the service with `background:true`. This does not make it persistent.
+
+On Linux, a disposable container runner that owns cleanup can set `DIAL_EXTERNAL_SERVICE_OWNER=container` when starting Dial with `--sandbox off`. This permits an explicit foreground script containing `setsid … >log 2>&1 </dev/null &` in that profile. Dial still reaps the original process group; `nohup` alone is insufficient. The detached service is not tracked or checked for readiness by Dial. The runner must destroy the container after verification, including on failure or cancellation. This setting does not extend session jobs or bypass command approval.
+
+After a handoff, an unattended foreground command starting with a literal `sleep` that would exhaust a hard timeout of at least 60 seconds can return without starting. Dial waits at most 15 seconds for a job update, leaves notifications intact and reports that the command did not run. No follow-up in that command receives verification credit.
 
 The PTY viewer preserves the emulator's indexed/RGB foreground and background colours, bold,
 italic, underline and inverse attributes, styled blanks, wide characters and cursor visibility.

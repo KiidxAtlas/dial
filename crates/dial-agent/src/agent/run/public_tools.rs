@@ -421,6 +421,14 @@ fn action_source(
     Some(schema)
 }
 
+/// Whether `name` is reserved for a built-in grouped tool, so no MCP server can provide it.
+pub(in crate::agent) fn is_builtin_name(name: &str) -> bool {
+    is_qualified_selector(name)
+        || routes().any(|route| {
+            route.public.eq_ignore_ascii_case(name) || route.owner.eq_ignore_ascii_case(name)
+        })
+}
+
 pub(in crate::agent) fn is_qualified_selector(name: &str) -> bool {
     name.split_once('.').is_some_and(|(public, action)| {
         routes().any(|route| {

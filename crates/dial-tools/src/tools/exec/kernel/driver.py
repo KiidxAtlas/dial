@@ -361,6 +361,26 @@ def execute(tree, mode):
     return value
 
 
+# An open audit event precedes the syscall. It indicates intent, not success or authorship.
+def audit_write(event, args):
+    if event != "open":
+        return
+    operation = current_operation.get()
+    if not operation or not operation["active"]:
+        return
+    try:
+        path, _, flags = args
+        if type(path) is str and flags & os.O_TRUNC and len(path) <= 4096:
+            paths = operation.setdefault("write_paths", {})
+            if len(paths) < 64:
+                path = os.path.abspath(path)
+                if len(path.encode("utf-8")) <= 4096:
+                    paths[path] = None
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+sys.addaudithook(audit_write)
 while True:
     try:
         request = read_frame()
@@ -402,6 +422,8 @@ while True:
         # Detached asyncio tasks keep this token, so subsequent cells cannot authorize their callbacks.
         operation["active"] = False
         current_operation.reset(token)
+    if "write_paths" in operation:
+        result["_write_paths"] = list(operation["write_paths"])
     result["stdout"], result["stderr"] = stdout.value(), stderr.value()
     # Counts redirected text streams, not native writes or bounded repr/traceback formatting.
     result["output_integrity"] = {

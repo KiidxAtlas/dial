@@ -130,11 +130,13 @@ pub(in crate::llm) fn apply(
             }
         }
         if enabled {
-            // Two rolling history anchors: the previous tail remains discoverable as the
-            // conversation grows. Never mark generated thinking/redacted_thinking, and never place
-            // an anchor beyond a transient suffix.
+            // Anchor the stable tail and the previous request boundary. An assistant tool
+            // call between two user-side results was never the prior request's tail.
             let mut marked = 0;
             for message in messages[..stable_end].iter_mut().rev() {
+                if marked == 1 && message["role"] != "user" {
+                    continue;
+                }
                 let cached = if let Some(text) = message["content"].as_str().map(str::to_owned) {
                     message["content"] =
                         json!([{"type":"text","text":text,"cache_control":rolling.clone()}]);

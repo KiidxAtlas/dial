@@ -514,6 +514,45 @@ fn whole_call_in_one_delta_like_mlx_lm() {
 }
 
 #[test]
+fn streamed_arguments_of_a_wrong_type_stay_malformed() {
+    let finish = |pieces: &[Value]| {
+        let mut chunks: Vec<Value> = pieces
+            .iter()
+            .map(|arguments| {
+                let call = json!({"index": 0, "id": "c", "function": {"name": "ls", "arguments": arguments}});
+                json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]})
+            })
+            .collect();
+        chunks.push(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}));
+        run(&chunks).0.unwrap().tool_calls.remove(0)
+    };
+    for pieces in [
+        vec![json!([1])],
+        vec![json!(5)],
+        vec![json!(false)],
+        vec![json!("{}"), json!(["x"])],
+        vec![json!({"path": "a"}), json!({"path": "b"})],
+    ] {
+        assert!(finish(&pieces).malformed_arguments, "{pieces:?}");
+    }
+    for (pieces, expected) in [
+        (vec![json!(null)], json!({})),
+        (
+            vec![json!(null), json!({"path": "a"})],
+            json!({"path": "a"}),
+        ),
+        (
+            vec![json!({"path": "a"}), json!({"path": "a"})],
+            json!({"path": "a"}),
+        ),
+    ] {
+        let call = finish(&pieces);
+        assert!(!call.malformed_arguments, "{pieces:?}");
+        assert_eq!(call.arguments, expected);
+    }
+}
+
+#[test]
 fn deltas_without_index_continue_the_previous_call() {
     let (reply, _) = run(&[
         json!({"choices": [{"delta": {"tool_calls": [{"id": "a", "function": {"name": "x", "arguments": "{\"k\":"}}]}}]}),

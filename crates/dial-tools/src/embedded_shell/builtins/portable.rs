@@ -342,7 +342,7 @@ pub(super) fn diff(io: &mut Io<'_>, args: &[String]) -> i32 {
             return Ok(s);
         }
         let path = io.path(name);
-        match fs::read_to_string(&path) {
+        match io.open(&path).and_then(io::read_to_string) {
             Ok(s) => Ok(s),
             Err(err) => {
                 let _ = writeln!(io.stderr, "diff: {name}: {}", err_text(&err));

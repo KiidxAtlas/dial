@@ -19,9 +19,13 @@ export async function refreshTransfer() {
   try {
     const next = await modelDownloads.status();
     if (id !== version) return;
-    transfer.value = next;
-    pollError.value = '';
-    if (!next.running) cancelError.value = '';
+    if (typeof next?.running !== 'boolean') {
+      pollError.value = 'No download status received. Retry to check progress.';
+    } else {
+      transfer.value = next;
+      pollError.value = '';
+      if (!next.running) cancelError.value = '';
+    }
   } catch (e) {
     if (id !== version) return;
     pollError.value = String(e);
@@ -61,15 +65,17 @@ export async function cancelTransfer() {
   }
 }
 
-export function transferCompleted(repo: string): Promise<boolean> {
+export function transferCompleted(repo: string, file: string | null = null): Promise<boolean> {
   return new Promise(resolve => {
     function check() {
       const status = transfer.value;
-      if (status?.repo === repo && status.running) return;
+      const matches = status?.repo === repo && (status.file ?? null) === file;
+      if (matches && status.running && !pending.value) return;
       stop();
-      resolve(status?.repo === repo && status.completed === true);
+      resolve(matches && !pending.value && status.completed === true);
     }
-    const stop = watch(transfer, check, { flush: 'sync' });
+    // Stop also revokes permission to switch, even if the transfer wins the cancellation race.
+    const stop = watch([transfer, pending], check, { flush: 'sync' });
     check();
   });
 }

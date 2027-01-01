@@ -561,7 +561,12 @@ impl<'a> SearchWalk<'a> {
             self.omit(path, "unconfined or changed directory");
             return true;
         }
-        if !visit(path, true, self) {
+        // Resuming inside a directory passes through its ancestors, which earlier pages listed.
+        let listed = self
+            .resume
+            .as_ref()
+            .is_some_and(|after| path < after.as_path());
+        if !listed && !visit(path, true, self) {
             return false;
         }
         let children = match bounded_directory(path, MAX_WALK_ENTRIES, &mut self.directory_entries)

@@ -193,7 +193,7 @@ watch(
           >{{ shellLabel(i) }}</button>
           <button
             v-if="shell.persistent || shells.length > 1"
-            class="close"
+            class="close-shell"
             :aria-label="`Close ${shellLabel(i)}`"
             :title="`Close ${shellLabel(i)}`"
             @click="closeShell(shell.id)"
@@ -336,10 +336,10 @@ watch(
 .seg .shell-tab.on > button {
   color: var(--text);
 }
-.seg .shell-tab:has(.close) > button[role="tab"] {
+.seg .shell-tab:has(.close-shell) > button[role="tab"] {
   padding-right: var(--space-xxs);
 }
-.seg .close {
+.seg .close-shell {
   display: grid;
   place-items: center;
   width: 16px;
@@ -349,7 +349,7 @@ watch(
   border-radius: var(--radius-xs);
   color: var(--text-faint);
 }
-.seg .close:hover {
+.seg .close-shell:hover {
   background: var(--hover);
   color: var(--text);
 }

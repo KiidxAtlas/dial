@@ -8,8 +8,8 @@ use crate::computer::desktop::DesktopSession;
 use crate::computer::desktop::applications::{ApplicationOpenOptions, ApplicationQuery};
 use crate::computer::desktop::error::{DesktopError, ErrorCode};
 use crate::computer::desktop::types::{
-    AxQuery, AxSnapshotOptions, CaptureCaps, CaptureRegion, DesktopPoint, HoldOptions,
-    PointerOptions,
+    AxQuery, AxSnapshotOptions, BatchOptions, BatchStep, CaptureCaps, CaptureRegion,
+    ClipboardImage, DesktopPoint, HoldOptions, PointerOptions, WindowAction, WindowBounds,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,6 +212,14 @@ struct CaptureArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct BatchArgs {
+    target: String,
+    steps: Vec<BatchStep>,
+    options: Option<BatchOptions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CaptureRegionArgs {
     target: String,
     region: CaptureRegion,
@@ -315,6 +323,57 @@ struct AxClickArgs {
 #[serde(rename_all = "camelCase")]
 struct ClipboardWriteArgs {
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardWriteImageArgs {
+    #[serde(default)]
+    data: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetWindowBoundsArgs {
+    window_id: String,
+    bounds: WindowBounds,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowActionArgs {
+    window_id: String,
+    action: WindowAction,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyStateArgs {
+    target: String,
+    key: String,
+    opts: Option<PointerOptions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuitApplicationArgs {
+    id: String,
+    #[serde(default)]
+    force: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenUrlArgs {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenPathArgs {
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -574,6 +633,329 @@ fn clipboard_write(text: &str) -> ComputerResult<Value> {
     Ok(Value::Null)
 }
 
+fn read_clipboard_image() -> ComputerResult<Option<ClipboardImage>> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        let temp = tempfile::Builder::new()
+            .prefix("dial-clip-img-")
+            .suffix(".png")
+            .tempfile()
+            .map_err(|e| ComputerError::internal(format!("failed to create temp file: {e}")))?;
+        let script = r#"
+ObjC.import('AppKit');
+function run(argv) {
+    var pb = $.NSPasteboard.generalPasteboard;
+    var img = $.NSImage.alloc.initWithPasteboard(pb);
+    if (!img || img.isNil()) return "empty";
+    var tiff = img.TIFFRepresentation;
+    if (!tiff || tiff.isNil()) return "empty";
+    var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+    if (!rep || rep.isNil()) return "empty";
+    var png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+    if (!png || png.isNil()) return "empty";
+    png.writeToFileAtomically(argv[0], true);
+    return "ok";
+}
+"#;
+        let output = crate::platform::process::spawn(
+            Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", script])
+                .arg(temp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .map_err(|e| ComputerError::tool(format!("osascript clipboard image read failed: {e}")))?
+        .wait_with_output()
+        .map_err(|e| ComputerError::tool(format!("osascript clipboard image read failed: {e}")))?;
+        if !output.status.success() {
+            return Err(ComputerError::tool(format!(
+                "clipboard image read failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        if String::from_utf8_lossy(&output.stdout).trim() != "ok" {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(temp.path())
+            .map_err(|e| ComputerError::internal(format!("failed to read clipboard PNG: {e}")))?;
+        let decoded = image::load_from_memory(&bytes)
+            .map_err(|e| ComputerError::internal(format!("invalid clipboard PNG: {e}")))?;
+        Ok(Some(ClipboardImage {
+            data: bytes,
+            width: decoded.width(),
+            height: decoded.height(),
+        }))
+    }
+    #[cfg(windows)]
+    {
+        use std::process::{Command, Stdio};
+        let temp = tempfile::Builder::new()
+            .prefix("dial-clip-img-")
+            .suffix(".png")
+            .tempfile()
+            .map_err(|e| ComputerError::internal(format!("failed to create temp file: {e}")))?;
+        let script = r#"
+param([string]$Path)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$img = [System.Windows.Forms.Clipboard]::GetImage()
+if (-not $img) { Write-Output 'empty'; exit 0 }
+$img.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+Write-Output 'ok'
+"#;
+        let output = crate::platform::process::spawn(
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Sta",
+                    "-Command",
+                    script,
+                    "-Path",
+                ])
+                .arg(temp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .map_err(|e| ComputerError::tool(format!("clipboard image read failed: {e}")))?
+        .wait_with_output()
+        .map_err(|e| ComputerError::tool(format!("clipboard image read failed: {e}")))?;
+        if !output.status.success() {
+            return Err(ComputerError::tool(format!(
+                "clipboard image read failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        if String::from_utf8_lossy(&output.stdout).trim() != "ok" {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(temp.path())
+            .map_err(|e| ComputerError::internal(format!("failed to read clipboard PNG: {e}")))?;
+        let decoded = image::load_from_memory(&bytes)
+            .map_err(|e| ComputerError::internal(format!("invalid clipboard PNG: {e}")))?;
+        Ok(Some(ClipboardImage {
+            data: bytes,
+            width: decoded.width(),
+            height: decoded.height(),
+        }))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use super::linux_display::DisplayServer;
+        use std::process::{Command, Stdio};
+        let candidates: Vec<(&str, Vec<&str>)> =
+            if DisplayServer::current() == DisplayServer::Wayland {
+                vec![
+                    ("wl-paste", vec!["--type", "image/png"]),
+                    (
+                        "xclip",
+                        vec!["-selection", "clipboard", "-t", "image/png", "-o"],
+                    ),
+                ]
+            } else {
+                vec![(
+                    "xclip",
+                    vec!["-selection", "clipboard", "-t", "image/png", "-o"],
+                )]
+            };
+        for (prog, args) in candidates {
+            let Ok(child) = crate::platform::process::spawn(
+                Command::new(prog)
+                    .args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+            ) else {
+                continue;
+            };
+            let Ok(out) = child.wait_with_output() else {
+                continue;
+            };
+            if out.status.success() && !out.stdout.is_empty() {
+                let decoded = image::load_from_memory(&out.stdout)
+                    .map_err(|e| ComputerError::internal(format!("invalid clipboard PNG: {e}")))?;
+                return Ok(Some(ClipboardImage {
+                    data: out.stdout,
+                    width: decoded.width(),
+                    height: decoded.height(),
+                }));
+            }
+            return Ok(None);
+        }
+        Err(ComputerError::tool(
+            "clipboard image read requires wl-paste (Wayland) or xclip (X11)",
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        Err(ComputerError::tool(
+            "clipboard image read is not supported on this platform",
+        ))
+    }
+}
+
+fn write_clipboard_image(args: ClipboardWriteImageArgs) -> ComputerResult<Value> {
+    use base64::Engine;
+    let raw_bytes = match (args.data, args.path) {
+        (Some(b64), None) => base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| ComputerError::tool(format!("invalid base64 image data: {e}")))?,
+        (None, Some(path)) => std::fs::read(&path)
+            .map_err(|e| ComputerError::tool(format!("failed to read image {path:?}: {e}")))?,
+        _ => {
+            return Err(ComputerError::tool(
+                "clipboard.writeImage requires either `data` (base64) or `path`",
+            ));
+        }
+    };
+    // Validate and normalize to PNG.
+    let img = image::load_from_memory(&raw_bytes)
+        .map_err(|e| ComputerError::tool(format!("invalid image payload: {e}")))?;
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| ComputerError::internal(format!("failed to encode clipboard PNG: {e}")))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut temp = tempfile::Builder::new()
+            .prefix("dial-clip-write-")
+            .suffix(".png")
+            .tempfile()
+            .map_err(|e| ComputerError::internal(format!("failed to create temp file: {e}")))?;
+        temp.write_all(&png)
+            .map_err(|e| ComputerError::internal(format!("failed to write temp PNG: {e}")))?;
+        let script = r#"
+ObjC.import('AppKit');
+function run(argv) {
+    var data = $.NSData.dataWithContentsOfFile(argv[0]);
+    if (!data || data.isNil()) throw new Error('failed to read image');
+    var pb = $.NSPasteboard.generalPasteboard;
+    pb.clearContents;
+    pb.setDataForType(data, 'public.png');
+}
+"#;
+        let output = crate::platform::process::spawn(
+            Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", script])
+                .arg(temp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
+        .map_err(|e| ComputerError::tool(format!("osascript clipboard image write failed: {e}")))?
+        .wait_with_output()
+        .map_err(|e| ComputerError::tool(format!("osascript clipboard image write failed: {e}")))?;
+        if !output.status.success() {
+            return Err(ComputerError::tool(format!(
+                "clipboard image write failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(Value::Null)
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut temp = tempfile::Builder::new()
+            .prefix("dial-clip-write-")
+            .suffix(".png")
+            .tempfile()
+            .map_err(|e| ComputerError::internal(format!("failed to create temp file: {e}")))?;
+        temp.write_all(&png)
+            .map_err(|e| ComputerError::internal(format!("failed to write temp PNG: {e}")))?;
+        let script = r#"
+param([string]$Path)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile($Path)
+try { [System.Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }
+"#;
+        let output = crate::platform::process::spawn(
+            Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Sta",
+                    "-Command",
+                    script,
+                    "-Path",
+                ])
+                .arg(temp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
+        .map_err(|e| ComputerError::tool(format!("clipboard image write failed: {e}")))?
+        .wait_with_output()
+        .map_err(|e| ComputerError::tool(format!("clipboard image write failed: {e}")))?;
+        if !output.status.success() {
+            return Err(ComputerError::tool(format!(
+                "clipboard image write failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(Value::Null)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use super::linux_display::DisplayServer;
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let candidates: Vec<(&str, Vec<&str>)> =
+            if DisplayServer::current() == DisplayServer::Wayland {
+                vec![
+                    ("wl-copy", vec!["--type", "image/png"]),
+                    (
+                        "xclip",
+                        vec!["-selection", "clipboard", "-t", "image/png", "-i"],
+                    ),
+                ]
+            } else {
+                vec![(
+                    "xclip",
+                    vec!["-selection", "clipboard", "-t", "image/png", "-i"],
+                )]
+            };
+        for (prog, args) in candidates {
+            let Ok(mut child) = crate::platform::process::spawn(
+                Command::new(prog)
+                    .args(&args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            ) else {
+                continue;
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(&png);
+            }
+            if let Ok(status) = child.wait()
+                && status.success()
+            {
+                return Ok(Value::Null);
+            }
+        }
+        Err(ComputerError::tool(
+            "clipboard image write requires wl-copy (Wayland) or xclip (X11)",
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = png;
+        Err(ComputerError::tool(
+            "clipboard image write is not supported on this platform",
+        ))
+    }
+}
+
 /// `listWindows` keeps its array response unless `diagnostics: true` requests
 /// a snapshot object (`windows`, `truncated`, `limit`). `getWindow` resolves an
 /// explicit ID without imposing the discovery listing cap.
@@ -657,6 +1039,14 @@ pub fn dispatch(session: &DesktopSession, method: &str, args: Value) -> Computer
             let a: CaptureArgs = parse(method, args)?;
             ok(session.capture(a.target, a.caps))
         }
+        "captureDiff" => {
+            let a: CaptureArgs = parse(method, args)?;
+            ok(session.capture_diff(a.target, a.caps))
+        }
+        "batch" => {
+            let a: BatchArgs = parse(method, args)?;
+            ok(session.batch(a.target, a.steps, a.options))
+        }
         "captureRegion" => {
             let a: CaptureRegionArgs = parse(method, args)?;
             ok(session.capture_region(a.target, a.region, a.caps))
@@ -688,6 +1078,47 @@ pub fn dispatch(session: &DesktopSession, method: &str, args: Value) -> Computer
         "raiseWindow" => {
             let a: WindowIdArgs = parse(method, args)?;
             unit(session.raise_window(a.window_id))
+        }
+        "setWindowBounds" => {
+            let a: SetWindowBoundsArgs = parse(method, args)?;
+            ok(session.set_window_bounds(a.window_id, a.bounds))
+        }
+        "windowAction" => {
+            let a: WindowActionArgs = parse(method, args)?;
+            unit(session.window_action(a.window_id, a.action))
+        }
+        "cursorPosition" => ok(session.cursor_position()),
+        "mouseDown" => {
+            let a: PointArgs = parse(method, args)?;
+            unit(session.mouse_down(a.target, a.x, a.y, a.opts))
+        }
+        "mouseUp" => {
+            let a: PointArgs = parse(method, args)?;
+            unit(session.mouse_up(a.target, a.x, a.y, a.opts))
+        }
+        "keyDown" => {
+            let a: KeyStateArgs = parse(method, args)?;
+            unit(session.key_state(a.target, a.key, true, a.opts))
+        }
+        "keyUp" => {
+            let a: KeyStateArgs = parse(method, args)?;
+            unit(session.key_state(a.target, a.key, false, a.opts))
+        }
+        "ocr" => {
+            let a: CaptureArgs = parse(method, args)?;
+            ok(session.ocr(a.target, a.caps))
+        }
+        "quitApplication" => {
+            let a: QuitApplicationArgs = parse(method, args)?;
+            ok(session.quit_application(a.id, a.force.unwrap_or(false)))
+        }
+        "openUrl" => {
+            let a: OpenUrlArgs = parse(method, args)?;
+            unit(session.open_url(a.url))
+        }
+        "openPath" => {
+            let a: OpenPathArgs = parse(method, args)?;
+            unit(session.open_path(a.path))
         }
         "axSnapshot" => {
             let a: AxSnapshotArgs = parse(method, args)?;
@@ -738,6 +1169,11 @@ pub fn dispatch(session: &DesktopSession, method: &str, args: Value) -> Computer
         "clipboardWrite" => {
             let a: ClipboardWriteArgs = parse(method, args)?;
             clipboard_write(&a.text)
+        }
+        "clipboardReadImage" => out(read_clipboard_image()?),
+        "clipboardWriteImage" => {
+            let a: ClipboardWriteImageArgs = parse(method, args)?;
+            write_clipboard_image(a)
         }
         "verifiedActivationClick" => {
             let req = parse(method, args)?;

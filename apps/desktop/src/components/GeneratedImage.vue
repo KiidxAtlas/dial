@@ -30,6 +30,7 @@ function shortName(name: string, room = 9) {
 }
 
 const image = ref<ImageFile | null>(null);
+const pathName = computed(() => props.path.startsWith('artifact://') ? 'Image' : props.path.split(/[\\/]/).at(-1)!);
 const error = ref<string | null>(null);
 const figure = ref<HTMLElement | null>(null);
 const visible = useOnScreen(figure, '0px');
@@ -103,7 +104,8 @@ function menu(event: MouseEvent) {
       <img v-else :src="image.url" :alt="image.name" draggable="false" @load="rememberSize" @error="decodeFailed" />
     </button>
     <div v-else-if="error" class="missing" :title="`${path}: ${error}`" role="status">
-      {{ compact ? 'No preview' : `Preview unavailable for ${path}: ${error}` }}
+      <template v-if="compact">No preview<span class="sr-only"> of {{ path }}</span></template>
+      <template v-else>Preview unavailable for {{ path }}: {{ error }}</template>
       <button v-if="projectRoot" class="btn btn-secondary" type="button" :aria-label="`Retry preview of ${path}`" @click.stop="retries++">Retry</button>
     </div>
     <div v-else class="loading" :class="{ pending: visible && !motionReduced }" />
@@ -114,7 +116,8 @@ function menu(event: MouseEvent) {
         <Icon name="folder" :size="13" />
       </button>
     </figcaption>
-    <figcaption v-if="image && compact" class="chip-name mono" :title="path">{{ shortName(image.name, 20) }}</figcaption>
+    <!-- Named before it loads, so the finished thumbnail does not push the text below it down. -->
+    <figcaption v-if="compact" class="chip-name mono" :title="path">{{ shortName(image?.name ?? pathName, 20) }}</figcaption>
   </figure>
 </template>
 
@@ -155,6 +158,7 @@ img {
   animation: shimmer 1.4s linear infinite;
 }
 @keyframes shimmer { to { background-position: -200% 0; } }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Under a folded run: a small thumbnail named like the file chips beside it. */
 .compact {
   display: flex;

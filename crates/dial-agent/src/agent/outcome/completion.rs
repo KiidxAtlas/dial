@@ -145,6 +145,9 @@ impl ValidationBlocker {
     }
 }
 
+/// Disclosed when the last recorded check failed and the next one passed in an uncounted form.
+const AMBIGUOUS_AFTER_FAILURE: &str = "A check failed, and the later one exited 0 without showing a failure, but in a form that is not counted as a pass.";
+
 pub(in crate::agent) const UNCHECKED_AFTER_LAUNCH_GAP: &str = "A validation command exited 127, and the current edits have no passing check. Test the saved artifact through its intended consumer with positive and negative cases (`shell` action=run with check:true or `verify` acceptance). A different engine gives only partial coverage; disclose an unavailable consumer.";
 pub(in crate::agent) const VALIDATION_NOT_RUN: &str =
     "Tests were not run because the validation runner could not start.";
@@ -539,7 +542,7 @@ impl crate::agent::Agent<'_> {
         }
         if !self.step_checks.once.unattended_check_noted && self.unanswered_check_failure() {
             self.step_checks.once.unattended_check_noted = true;
-            reasons.push("The latest check failed and no later check passed. Fix the cause and rerun that check, or report the concrete blocker.".into());
+            reasons.push(self.unanswered_check_note());
         }
         reasons
     }
@@ -551,6 +554,24 @@ impl crate::agent::Agent<'_> {
             && self.latest_check_failed()
             && (self.step_checks.mutations > 0 || !self.evidence_files().is_empty())
             && self.unattended_evidence_gap().is_some()
+    }
+
+    fn unanswered_check_note(&self) -> String {
+        let checks = &self.step_checks;
+        let mut note = if checks.shell_check_timed_out && !self.failure_answered_ambiguously() {
+            String::from(
+                "The shell check timed out. Rerun the unresolved assertions with a suitable timeout or smaller equivalent input.",
+            )
+        } else {
+            String::from(
+                "The latest check failed. Fix the cause and rerun the failing assertions without changing the expected result unless independent evidence disproves it.",
+            )
+        };
+        if checks.shell_check_rejected == Some((checks.revision(), "input_only_check")) {
+            note.push_str(" A zero exit did not establish coverage of the requested output. Assert the produced result directly.");
+        }
+        note.push_str(" If blocked, report the concrete blocker.");
+        note
     }
 
     /// Accept `requested`, disclosing what the answer leaves unverified, without mutating todos.
@@ -571,9 +592,14 @@ impl crate::agent::Agent<'_> {
         // A missing check is only recorded in the completion evidence.
         if self.unanswered_check_failure() {
             self.efficiency_metrics.incomplete_stops += 1;
-            return Decision::Incomplete(
-                "The latest check failed and no later check passed.".into(),
-            );
+            return Decision::Incomplete(self.unanswered_check_note());
+        }
+        if !self.config.verification.completion_evidence
+            && self.step_checks.accepted_evidence_gap.is_none()
+            && self.failure_answered_ambiguously()
+            && self.unattended_evidence_gap().is_some()
+        {
+            self.step_checks.accepted_evidence_gap = Some(AMBIGUOUS_AFTER_FAILURE.into());
         }
         let gaps: Vec<_> = self
             .disclosed_gaps()

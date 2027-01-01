@@ -139,7 +139,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
   color: var(--text);
   font: inherit;
 }
-.number input:focus { outline: none; border-color: var(--accent); }
+.number input:focus { outline: none; border-color: var(--focus-border); }
 .number input:invalid { border-color: var(--danger, var(--accent)); }
 .segments { display: flex; flex-wrap: wrap; gap: var(--space-xxs); padding: 3px; border-radius: var(--radius-md); background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
 .segments label { flex: 1 0 auto; max-width: 100%; position: relative; cursor: pointer; }

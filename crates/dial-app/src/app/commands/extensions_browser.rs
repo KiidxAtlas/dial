@@ -1348,6 +1348,7 @@ fn install_skill(layout: &Layout, source: &str, progress: &SharedProgress) -> Re
         &BTreeMap::new(),
         crate::storage::skills::Scope::User,
         source,
+        false,
         &cancel,
         &mut |line: &str| say(progress, line),
     )?;

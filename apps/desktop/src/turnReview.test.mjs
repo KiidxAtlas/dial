@@ -28,6 +28,13 @@ test('turn-end proof takes priority over a successful tool receipt', () => {
     const [review] = turnReviews(entries, false, { 0: { paths: [], incomplete, changeset } }).get(2);
     assert.deepEqual(verificationSummary(review, turnSummary(review)), { tone, label });
   }
+  // Changed files with no check say so, with or without a turn-end record.
+  const edited = [user, edit('a', '/p/a.rs', 'a.rs (+3)'), answer];
+  const summary = { checks_failed: 0, regressions: 0, pre_existing_failures: 0 };
+  for (const receipts of [{}, { 0: { paths: ['/p/a.rs'], incomplete: null, changeset: { outcome: 'completed', summary } } }]) {
+    const [review] = turnReviews(edited, false, receipts).get(2);
+    assert.deepEqual(verificationSummary(review, turnSummary(review)), { tone: 'plain', label: 'Not tested' });
+  }
   // An older receipt with no recorded result is not a pass.
   const [legacy] = turnReviews(entries, false).get(2);
   assert.deepEqual(verificationSummary(legacy, turnSummary(legacy)), { tone: 'partial', label: 'Tool results only · 1 check, result unknown' });

@@ -86,6 +86,8 @@ export async function benchmarkExtras(page, count) {
       changedPaths: [], images: [], facts: [], output: { caption: 'result', text },
     }, p.snap.entries[1]], turnFiles: {} });
   });
+  // Finished work folds into one line; open it to reach the check's own row.
+  await page.locator('.k-work .work-line').press('Enter');
   const head = page.locator('[data-tool="bench"] .head');
   const commandLens = await samples('commandLens', head, count, async () => {
     await head.press('Enter');

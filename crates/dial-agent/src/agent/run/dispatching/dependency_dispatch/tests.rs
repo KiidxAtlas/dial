@@ -259,6 +259,44 @@ fn failed_mutations_skip_only_dependent_or_opaque_work_not_diagnostics() {
     );
 }
 
+/// Windows cannot prove an absent directory unaliased, so it keeps the conservative skip.
+#[cfg(not(windows))]
+#[test]
+fn an_edit_in_a_missing_directory_does_not_block_edits_to_other_files() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("app")).unwrap();
+    std::fs::write(root.path().join("app/b.py"), "b\n").unwrap();
+    let workspace = Workspace::new(root.path()).unwrap();
+    let registry = crate::tools::integrations::ext::Registry::default();
+    let mode = crate::config::types::EditMode::default();
+    let action = |name: &str, arguments| ToolCall {
+        id: "edit".into(),
+        name: name.into(),
+        arguments,
+        malformed_arguments: false,
+    };
+    let edit = |path: &str| action("edit", json!({"input": format!("[{path}#ABCD]\nCUT 1.=1")}));
+    let mut prerequisites = BatchPrerequisites::default();
+    prerequisites.observe(
+        &workspace,
+        mode,
+        &edit("app/app/a.py"),
+        &ToolOutput::err("no such file"),
+        &registry,
+    );
+    for (later, skipped) in [
+        (edit("app/b.py"), false),
+        (edit("app/app/c.py"), false),
+        (edit("app/app/a.py"), true),
+        (edit("../a.py"), true),
+        // The shell would test source that is missing the failed change.
+        (action("bash", json!({"command": "python3 app/b.py"})), true),
+    ] {
+        let result = prerequisites.rejection(&workspace, mode, &registry, &later);
+        assert_eq!(result.is_some(), skipped, "{later:?}");
+    }
+}
+
 #[test]
 fn failed_mutation_skips_shell_even_in_a_disjoint_subdirectory() {
     let root = tempfile::tempdir().unwrap();

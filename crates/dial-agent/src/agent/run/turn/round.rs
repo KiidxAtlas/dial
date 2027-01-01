@@ -61,6 +61,7 @@ struct ExecutedCall<'a> {
 /// Publication can change presentation, but cannot re-decide execution or recovery.
 struct SettledCall<'a> {
     call: &'a ToolCall,
+    result_kind: crate::agent::behavior::failure_guidance::ResultKind,
     output: ToolOutput,
     image: Option<Value>,
     tool_seconds: f64,
@@ -84,7 +85,9 @@ impl Agent<'_> {
         // Unconsumed speculative reads are dropped when this round ends, on every exit path.
         self.pending_batch_approvals.clear();
         let _speculative_batch = self.workspace.speculation.batch();
+        self.ask_before_web = turn.search_budget.as_ref().is_some_and(|b| b.ask_first);
         let dispatched = self.dispatch_calls(turn, engine, backend, schemas, ui, &mut round);
+        self.ask_before_web = false;
         // Tickets belong to this exact reply, including when dispatch exits with an error.
         self.pending_batch_approvals.clear();
         if let ControlFlow::Break(tick) = dispatched? {

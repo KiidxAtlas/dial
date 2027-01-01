@@ -4,7 +4,7 @@ import { reactive, watch } from "vue";
 import { devicePreference } from './devicePreference.ts';
 import type { RunItem } from './toolFolds';
 
-const INSPECTOR_TABS = ["plan", "changes", "activity", "workers", "peers", "files", "terminal", "browser", "app", "boards"] as const;
+const INSPECTOR_TABS = ["plan", "changes", "activity", "workers", "peers", "files", "terminal", "browser", "research", "app", "boards"] as const;
 export type InspectorTab = (typeof INSPECTOR_TABS)[number];
 const DOCKABLE = ["files", "browser", "workers", "terminal"] as const satisfies readonly InspectorTab[];
 export type DockPanel = (typeof DOCKABLE)[number];
@@ -64,6 +64,7 @@ export type SettingsTab =
   | "maintenance"
   | "library"
   | "providers"
+  | "websearch"
   | "roles"
   | "images"
   | "training"
@@ -77,7 +78,8 @@ export type SettingsTab =
   | "schedules"
   | "routines"
   | "permissions"
-  | "integrations";
+  | "integrations"
+  | "computer";
 
 export const MODEL_LIBRARY_SECTIONS = ["Language models", "Image models", "Embedding models", "Decision models", "Inference engines"] as const;
 

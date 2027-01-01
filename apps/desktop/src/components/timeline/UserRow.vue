@@ -115,6 +115,7 @@ function fork() {
         <template v-for="(part, n) in promptParts(caption)" v-else :key="n">
           <button v-if="part.path" type="button" class="file-chip mention" :aria-label="`Open ${part.path}`"
             @click="showFile(part.path, null, $event.currentTarget as HTMLElement)"><Icon name="file" :size="12" />{{ part.text }}</button>
+          <a v-else-if="part.url" :href="part.url">{{ part.text }}</a>
           <template v-else>{{ part.text }}</template>
         </template>
       </div>
@@ -176,6 +177,8 @@ function fork() {
 .video-input { font-size: var(--text-sm); }
 .attachment, .video-input { color: var(--text-muted); overflow-wrap: anywhere; }
 .mention { display: inline-flex; align-items: center; gap: var(--space-xxs); padding: 0 6px; overflow-wrap: anywhere; text-align: start; vertical-align: baseline; cursor: pointer; }
+.user-text a { color: inherit; text-decoration-color: var(--text-faint); text-underline-offset: 3px; cursor: pointer; }
+.user-text a:hover { text-decoration-color: currentColor; }
 .mention svg { flex: none; color: var(--text-muted); }
 .mention:is(:hover, :focus-visible) { color: var(--accent); }
 .attachment summary, .video-input summary { cursor: pointer; }

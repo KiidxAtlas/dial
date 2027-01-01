@@ -176,6 +176,8 @@ struct Tabs {
     bounds: Option<Bounds>,
     /// Whether the panel shows the active tab.
     shown: bool,
+    /// Temporary off-screen capture bounds for a tab during `browser_screenshot`.
+    capture: Option<(u64, Bounds)>,
 }
 
 impl Tabs {
@@ -282,6 +284,9 @@ impl Tabs {
 #[derive(Default)]
 pub struct Browser {
     tabs: Mutex<Tabs>,
+    /// Serializes temporary viewport resizes during `browser_screenshot`.
+    #[cfg(any(target_os = "macos", windows))]
+    capture_lock: Mutex<()>,
     /// Pages finished loading so far; the agent's tools wait for it to move.
     loads: AtomicU64,
     /// Navigation starts so far, across all tabs; numbers each navigation for [`Browser::opened`].
@@ -540,15 +545,17 @@ fn open_popup<R: Runtime>(app: &AppHandle<R>, url: Url) {
 
 /// Make the webviews match the tabs: the active tab is shown at the panel's bounds while the panel
 /// shows, every other tab is hidden, and the active tab's webview is created if it is missing.
+/// A tab undergoing a screenshot stays at its temporary off-screen capture bounds until restored.
 /// Returns whether it created one.
 fn present<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     let browser = app.state::<Browser>();
-    let (active, shown, bounds, tabs) = {
+    let (active, shown, bounds, capture, tabs) = {
         let tabs = browser.tabs();
         (
             tabs.active,
             tabs.shown,
             tabs.bounds,
+            tabs.capture,
             tabs.list
                 .iter()
                 .map(|t| (t.id, t.url.clone()))
@@ -557,6 +564,15 @@ fn present<R: Runtime>(app: &AppHandle<R>) -> Result<bool, String> {
     };
     let mut created = false;
     for (id, url) in tabs {
+        if let Some((capture_id, capture_bounds)) = capture
+            && id == capture_id
+        {
+            if let Some(view) = app.get_webview(&tab_label(id)) {
+                let _ = view.set_bounds(capture_bounds.rect());
+                let _ = view.show();
+            }
+            continue;
+        }
         let show = shown && id == active;
         match (app.get_webview(&tab_label(id)), bounds) {
             (Some(view), Some(rect)) if show => {
@@ -702,13 +718,81 @@ pub async fn browser_hide(app: AppHandle) -> Result<(), String> {
     present(&app).map(|_| ())
 }
 
-/// The size a tab's webview gets before the panel has ever reported its place.
+/// Default desktop viewport size (logical pixels) for hidden tabs and agent screenshots.
+pub const DEFAULT_VIEWPORT: (f64, f64) = (1280.0, 800.0);
+
+/// The size a tab's webview gets before the panel has ever reported its place (or while hidden).
 const UNPLACED: Bounds = Bounds {
     x: 0.0,
     y: 0.0,
-    width: 1024.0,
-    height: 768.0,
+    width: DEFAULT_VIEWPORT.0,
+    height: DEFAULT_VIEWPORT.1,
 };
+
+fn offscreen_bounds(width: f64, height: f64) -> Bounds {
+    Bounds {
+        x: -width - 10_000.0,
+        y: 0.0,
+        width,
+        height,
+    }
+}
+
+/// Temporarily size the active tab's webview to `size` (logical pixels, off-screen when it does
+/// not already match the visible panel) for the duration of `run`, then restore the panel's bounds
+/// and visibility. When `size` is `None`, captures the active tab at its current bounds as-is.
+#[cfg(any(target_os = "macos", windows))]
+pub fn with_capture_viewport<R: Runtime, T>(
+    app: &AppHandle<R>,
+    size: Option<(f64, f64)>,
+    run: impl FnOnce(&Webview<R>, bool) -> Result<T, String>,
+) -> Result<T, String> {
+    let browser = app.state::<Browser>();
+    let _serial = browser
+        .capture_lock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (id, needs_override) = {
+        let mut tabs = browser.tabs();
+        let id = tabs.active;
+        let Some((width, height)) = size else {
+            drop(tabs);
+            let view = active_view(app)?;
+            return run(&view, false);
+        };
+        let already_shown_at_size = tabs.shown
+            && tabs.bounds.is_some_and(|b| {
+                (b.width - width).abs() <= 1.0 && (b.height - height).abs() <= 1.0
+            });
+        if !already_shown_at_size {
+            tabs.capture = Some((id, offscreen_bounds(width, height)));
+        }
+        (id, !already_shown_at_size)
+    };
+    struct Restore<'a, R: Runtime> {
+        app: &'a AppHandle<R>,
+        active: bool,
+    }
+    impl<R: Runtime> Drop for Restore<'_, R> {
+        fn drop(&mut self) {
+            if self.active {
+                self.app.state::<Browser>().tabs().capture = None;
+                let _ = present(self.app);
+            }
+        }
+    }
+    let _restore = Restore {
+        app,
+        active: needs_override,
+    };
+    if needs_override {
+        present(app)?;
+    }
+    let view = app
+        .get_webview(&tab_label(id))
+        .ok_or_else(|| "The browser is not open".to_owned())?;
+    run(&view, needs_override)
+}
 
 /// Open `url` in the active tab without showing the browser: the agent's pages load while the
 /// user stays in whatever view they chose, and the panel shows the page when it next opens.
@@ -727,17 +811,12 @@ pub async fn browser_load(
             if let Some(tab) = tabs.get_mut(id) {
                 tab.url = url.clone();
             }
-            let place = tabs.bounds.unwrap_or(UNPLACED);
-            // A webview starts visible: keep a hidden one off-screen so it never flashes over the
-            // conversation before it is hidden. Showing it later moves it into the panel.
-            let bounds = if tabs.shown && tabs.bounds.is_some() {
-                place
-            } else {
-                Bounds {
-                    x: -place.width - 10_000.0,
-                    y: 0.0,
-                    ..place
-                }
+            // A webview starts visible: keep a hidden one off-screen at the default desktop
+            // viewport so it never flashes over the conversation and loads at desktop size rather
+            // than the narrow sidebar's last bounds. Showing the panel later moves it into place.
+            let bounds = match (tabs.shown, tabs.bounds) {
+                (true, Some(place)) => place,
+                _ => offscreen_bounds(UNPLACED.width, UNPLACED.height),
             };
             (id, bounds)
         };
@@ -907,10 +986,25 @@ pub fn browser_stop_local(browser: State<'_, Browser>) {
 #[cfg(test)]
 mod tests;
 
-/// Web servers answering on this computer's usual development ports, for the empty page.
+/// Web servers answering on this computer's usual development ports and on `ports`, for the empty
+/// page.
 #[tauri::command]
-pub async fn browser_local_servers() -> Vec<String> {
-    tauri::async_runtime::spawn_blocking(|| servers::running(&servers::DEV_PORTS))
+pub async fn browser_local_servers(ports: Vec<u16>) -> Vec<servers::Server> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let ports: Vec<u16> = servers::DEV_PORTS
+            .into_iter()
+            .chain(ports.into_iter().take(32))
+            .collect();
+        servers::list(&ports)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Stop a server Dial started, exactly as [`browser_local_servers`] listed it.
+#[tauri::command]
+pub async fn browser_stop_server(port: u16, id: servers::StopId) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || servers::stop(port, &id))
         .await
-        .unwrap_or_default()
+        .map_err(|error| error.to_string())?
 }

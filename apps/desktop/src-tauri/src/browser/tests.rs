@@ -338,8 +338,117 @@ fn local_servers_lists_only_ports_that_answer_as_web_servers() {
         .local_addr()
         .unwrap()
         .port();
-    assert_eq!(
-        servers::running(&[airplay, web, other, closed]),
-        [format!("http://localhost:{web}/")]
-    );
+    assert_eq!(servers::answering(&[airplay, web, other, closed]), [web]);
+}
+
+#[test]
+fn stop_is_offered_only_for_servers_dial_started_and_never_reaches_dial() {
+    use servers::{Process, Target, target};
+    let process = |pid, parent, group, command: &str| Process {
+        pid,
+        parent,
+        group,
+        command: command.into(),
+    };
+    let processes = [
+        process(
+            10,
+            1,
+            10,
+            "/Applications/Dial.app/Contents/MacOS/dial-desktop",
+        ),
+        process(20, 10, 10, "/home/me/.local/bin/dial rpc"),
+        process(30, 20, 10, "/opt/bin/llama-server -m model.gguf"),
+        process(
+            40,
+            20,
+            40,
+            "/home/me/.local/bin/dial __embedded-shell run.sh",
+        ),
+        process(41, 40, 40, "npm run dev"),
+        process(42, 41, 40, "node /x/vite.js --port 5173"),
+        process(50, 10, 50, "-zsh"),
+        process(51, 50, 51, "python3 -m http.server"),
+        process(60, 50, 60, "dial"),
+        process(61, 60, 60, "/opt/bin/llama-server"),
+        process(70, 1, 70, "com.docker.backend"),
+    ];
+    let one = |pid| target(&processes, &[pid], 10);
+    let group = |pid| Some(Target { pid, group: true });
+    let only = |pid| Some(Target { pid, group: false });
+    assert_eq!(one(42), group(40), "a command stops with its helpers");
+    assert_eq!(one(30), only(30), "a local model shares Dial's own group");
+    assert_eq!(one(51), group(51), "a server typed in the terminal panel");
+    assert_eq!(one(61), only(61), "dial in a terminal keeps running");
+    assert_eq!(one(70), None, "started outside Dial");
+    for dial in [10, 20, 50] {
+        assert_eq!(one(dial), None, "Dial, its engine and its terminals");
+    }
+    assert_eq!(target(&processes, &[42, 70], 10), None, "a shared port");
+    assert_eq!(target(&processes, &[], 10), None);
+    let named = |command| servers::program(command).unwrap();
+    assert_eq!(named("node /x/vite.js --port 5173"), "node vite.js");
+    assert_eq!(named("python3 -m http.server"), "python3");
+    assert_eq!(named("/opt/bin/llama-server -m m.gguf"), "llama-server");
+}
+
+/// A real server three processes below this one, as a command run by an engine is.
+#[cfg(unix)]
+#[test]
+fn stopping_a_listed_server_ends_its_command_and_refuses_a_stale_row() {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    // `set -m` gives the inner command its own group, as Dial's shell has.
+    let script = format!("set -m; sh -c 'python3 -c \"$SERVER\" {port}; true' & wait; sleep 30");
+    let mut engine = std::process::Command::new("bash")
+        .args(["-c", &script])
+        // `python3 -m http.server` looks up the host name before it listens, which can take many
+        // seconds on a machine without reverse DNS for loopback.
+        .env(
+            "SERVER",
+            "import http.server, socketserver, sys; socketserver.TCPServer(('127.0.0.1', \
+             int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()",
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    let listed = loop {
+        if let Some(server) = servers::list(&[port]).pop() {
+            break server;
+        }
+        assert!(Instant::now() < end, "the test server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let id = listed.stop.expect("a server this process started");
+    let mut stale = serde_json::to_value(&id).unwrap();
+    stale["start"] = "1".into();
+    let refused = servers::stop(port, &serde_json::from_value(stale).unwrap());
+    let kept = servers::answering(&[port]);
+    let stopped = servers::stop(port, &id);
+    let left = servers::answering(&[port]);
+    let engine_runs = engine.try_wait().unwrap().is_none();
+    let _ = dial_core::platform::process::kill_group(engine.id());
+    let _ = engine.wait();
+    assert!(refused.unwrap_err().contains("nothing was stopped"));
+    assert_eq!(kept, [port]);
+    assert_eq!(stopped, Ok(()));
+    assert!(left.is_empty());
+    assert!(engine_runs, "what started the command keeps running");
+}
+
+#[test]
+fn offscreen_and_default_viewport_use_desktop_dimensions() {
+    assert_eq!(DEFAULT_VIEWPORT, (1280.0, 800.0));
+    assert_eq!((UNPLACED.width, UNPLACED.height), DEFAULT_VIEWPORT);
+    let bounds = offscreen_bounds(1280.0, 800.0);
+    assert!(bounds.x + bounds.width <= -10_000.0);
+    assert_eq!((bounds.width, bounds.height), (1280.0, 800.0));
 }

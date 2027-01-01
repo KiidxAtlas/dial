@@ -31,10 +31,10 @@ function copy() {
         <h2 class="truncate">{{ commandResult.title }}</h2>
         <span v-if="commandResult.busy" class="spinner" aria-label="Working" />
         <button v-if="commandResult.data !== undefined" class="tool" :class="{ on: raw }" title="Show the engine's raw reply" @click="raw = !raw">Raw</button>
-        <button v-if="!commandResult.busy || commandResult.text" class="close" title="Copy" aria-label="Copy" @click="copy">
+        <button v-if="!commandResult.busy || commandResult.text" class="icon-btn" title="Copy" aria-label="Copy" @click="copy">
           <Icon name="copy" :size="13" />
         </button>
-        <button class="close" title="Close (Esc)" aria-label="Close" @click="close">
+        <button class="icon-btn" title="Close (Esc)" aria-label="Close" @click="close">
           <Icon name="cross" :size="13" />
         </button>
       </header>
@@ -86,15 +86,6 @@ h2 {
   font-size: var(--text-input);
   font-weight: 600;
 }
-.close {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  color: var(--text-faint);
-}
-.close:hover,
 .tool:hover {
   background: var(--hover);
   color: var(--text);

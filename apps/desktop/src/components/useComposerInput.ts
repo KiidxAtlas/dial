@@ -8,6 +8,7 @@ import { typeIdFor } from "../savedTypes";
 import { mention } from "../workspace";
 import { sanitizeEditable } from "../macKeys";
 import { ui } from "../ui";
+import { BASE_MS, EASE } from "../disclosure";
 import { connectorBlock, connectorPrompt, mentionable, reviewConnectors, type ConnectorRow } from "../connectors";
 
 export function useComposerInput(
@@ -62,7 +63,7 @@ export function useComposerInput(
       // Bound travel to the prompt's padding, even for a multi-page paste.
       const offset = Math.max(-10, Math.min(10, before.height - height));
       el.animate([{ transform: `scaleY(${1 + offset / height})` }, { transform: 'none' }], {
-        duration: 140, easing: 'cubic-bezier(.2,.8,.2,1)',
+        duration: BASE_MS, easing: EASE,
       });
     });
     surfaceObserver.observe(el);

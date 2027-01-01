@@ -35,19 +35,15 @@ fn handle_keyboard(message: WPARAM, vk_code: u32, flags: u32, context: &Physical
     }
 }
 
-fn handle_mouse(message: WPARAM, flags: u32, context: &PhysicalInputState) {
-    let physical_mouse_event = matches!(
-        message as u32,
-        WM_MOUSEMOVE
-            | WM_LBUTTONDOWN
-            | WM_RBUTTONDOWN
-            | WM_MBUTTONDOWN
-            | WM_MOUSEWHEEL
-            | WM_MOUSEHWHEEL
-            | WM_XBUTTONDOWN
-    );
-    if physical_mouse_event && flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) == 0 {
-        context.record_physical(false);
+fn handle_mouse(message: WPARAM, x: i32, y: i32, flags: u32, context: &PhysicalInputState) {
+    if flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0 {
+        return;
+    }
+    match message as u32 {
+        WM_MOUSEMOVE => context.record_motion_point(i64::from(x), i64::from(y)),
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+        | WM_XBUTTONDOWN => context.record_physical(false),
+        _ => {}
     }
 }
 
@@ -77,7 +73,7 @@ unsafe extern "system" fn observe_mouse(code: i32, message: WPARAM, data: LPARAM
         let mouse = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
         CONTEXT.with_borrow(|slot| {
             if let Some(context) = slot {
-                handle_mouse(message, mouse.flags, context);
+                handle_mouse(message, mouse.pt.x, mouse.pt.y, mouse.flags, context);
             }
         });
     }

@@ -7,14 +7,14 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  max-width: min(88%, 62ch);
+  max-width: min(85%, 62ch);
   min-width: 0;
 }
 .bubble {
   max-width: 100%;
   padding: 10px 16px;
-  border-radius: 18px 18px 5px 18px;
-  background: color-mix(in srgb, var(--accent) var(--bubble-tint), var(--user-bubble));
+  border-radius: 18px;
+  background: var(--user-bubble);
   font-size: var(--reading-size, 16px);
   line-height: 1.5;
   user-select: text;

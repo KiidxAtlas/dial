@@ -39,11 +39,14 @@ use super::{
     wm::{Atoms, FocusSnapshot, Wm},
 };
 use crate::computer::desktop::{
-    backend::{DeliveryMode, Modifiers, MouseButton, PointerEvent},
+    backend::{
+        DeliveryMode, Modifiers, MouseButton, NativeBatchOutcome, NativeBatchStep, PointerEvent,
+        newly_opened_dialogs,
+    },
     control,
     error::{CoreResult, DesktopError},
     keys::KeyName,
-    types::Target,
+    types::{DesktopWindow, Target},
 };
 
 const CLICK_DELAY: Duration = Duration::from_millis(12);
@@ -245,6 +248,148 @@ impl X11Input {
     pub(crate) fn raise_window(&self, window: Window) -> CoreResult<()> {
         let wm = self.wm();
         wm.request_activation(window, wm.active_window())
+    }
+
+    pub(crate) fn set_window_bounds(
+        &self,
+        window: Window,
+        bounds: &crate::computer::desktop::types::WindowBounds,
+    ) -> CoreResult<()> {
+        self.wm().set_window_bounds(window, bounds)
+    }
+
+    pub(crate) fn window_action(
+        &self,
+        window: Window,
+        action: crate::computer::desktop::types::WindowAction,
+    ) -> CoreResult<()> {
+        self.wm().window_action(window, action)
+    }
+
+    pub(crate) fn cursor_position(
+        &self,
+    ) -> CoreResult<crate::computer::desktop::types::DesktopPoint> {
+        let reply = self
+            .conn
+            .query_pointer(self.root)
+            .map_err(input_failed)?
+            .reply()
+            .map_err(input_failed)?;
+        Ok(crate::computer::desktop::types::DesktopPoint {
+            x: f64::from(reply.root_x),
+            y: f64::from(reply.root_y),
+        })
+    }
+
+    pub(crate) fn key_state(
+        &mut self,
+        target: &Target,
+        key: KeyName,
+        down: bool,
+        mode: DeliveryMode,
+    ) -> CoreResult<()> {
+        self.keymap = Keymap::core(&self.conn)?;
+        let codes = self.keymap.held_keycodes(&[key])?;
+        let Some(&keycode) = codes.first() else {
+            return Err(DesktopError::invalid_key(format!(
+                "key {key:?} has no X11 keycode"
+            )));
+        };
+        match (target, mode) {
+            (Target::Desktop | Target::Display(_), _) => {
+                self.xtest_key(keycode, down)?;
+                self.conn.flush().map_err(input_failed)
+            }
+            (Target::Window(id), DeliveryMode::Foreground) => {
+                let window = parse_window(id)?;
+                self.with_foreground(window, FOREGROUND_KEYBOARD_SETTLE, |this| {
+                    this.xtest_key(keycode, down)?;
+                    this.conn.flush().map_err(input_failed)
+                })
+            }
+            (Target::Window(id), DeliveryMode::Background) => Err(background_unavailable(
+                id,
+                if down { "keyDown" } else { "keyUp" },
+                "split key press/release requires foreground or desktop delivery on X11",
+            )),
+        }
+    }
+
+    /// Executes a foreground window batch under a single `with_foreground`
+    /// activation and single pointer/window restoration.
+    pub(crate) fn foreground_batch(
+        &mut self,
+        id: &str,
+        steps: &[NativeBatchStep],
+        stop_on_dialog: bool,
+        mut list_windows: impl FnMut() -> CoreResult<Vec<DesktopWindow>>,
+    ) -> CoreResult<NativeBatchOutcome> {
+        let window = parse_window(id)?;
+        self.keymap = Keymap::core(&self.conn)?;
+        // Pre-validate all pointer endpoints and key steps before activating.
+        for step in steps {
+            match step {
+                NativeBatchStep::Pointer(event) => {
+                    validate_scroll(event)?;
+                    pointer_endpoint(event)?;
+                }
+                NativeBatchStep::TypeText(text) => {
+                    Keys::Text(text).plan(&self.keymap)?;
+                }
+                NativeBatchStep::KeyChord(keys) => {
+                    Keys::Chord(keys).plan(&self.keymap)?;
+                }
+                NativeBatchStep::Wait(_) => {}
+            }
+        }
+        let dialog_watch = if stop_on_dialog {
+            list_windows().ok().and_then(|windows| {
+                let pid = windows.iter().find(|w| w.id == id)?.pid?;
+                let prior: std::collections::HashSet<String> = windows
+                    .into_iter()
+                    .filter(|w| w.pid == Some(pid) && w.id != id)
+                    .map(|w| w.id)
+                    .collect();
+                Some((pid, prior))
+            })
+        } else {
+            None
+        };
+        let mut completed = 0usize;
+        let mut opened_dialogs = Vec::new();
+        self.with_foreground(window, FOREGROUND_KEYBOARD_SETTLE, |this| {
+            for step in steps {
+                control::check()?;
+                match step {
+                    NativeBatchStep::Pointer(event) => this.pointer_xtest(event)?,
+                    NativeBatchStep::TypeText(text) => {
+                        let planned = Keys::Text(text).plan(&this.keymap)?;
+                        this.xtest_steps(&planned, Duration::ZERO)?;
+                    }
+                    NativeBatchStep::KeyChord(keys) => {
+                        let planned = Keys::Chord(keys).plan(&this.keymap)?;
+                        this.xtest_steps(&planned, Duration::ZERO)?;
+                    }
+                    NativeBatchStep::Wait(duration) => control::wait(*duration)?,
+                }
+                completed += 1;
+                if !step.is_wait()
+                    && let Some((pid, prior)) = &dialog_watch
+                    && let Ok(windows) = list_windows()
+                {
+                    let opened = newly_opened_dialogs(windows, id, *pid, prior);
+                    if !opened.is_empty() {
+                        opened_dialogs = opened;
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(NativeBatchOutcome {
+            completed,
+            dialogs: opened_dialogs,
+        })
     }
 
     fn wm(&self) -> Wm<'_> {
@@ -590,6 +735,28 @@ impl X11Input {
                 let coordinates = self.coordinates(window, *x, *y)?;
                 self.scroll_send_event(window, coordinates, *dx, *dy)?;
             }
+            PointerEvent::MouseDown {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let coordinates = self.coordinates(window, *x, *y)?;
+                let detail = button_detail(*button);
+                let state = modifier_mask(*modifiers);
+                self.send_button(window, detail, true, coordinates, state)?;
+            }
+            PointerEvent::MouseUp {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let coordinates = self.coordinates(window, *x, *y)?;
+                let detail = button_detail(*button);
+                let state = modifier_mask(*modifiers);
+                self.send_button(window, detail, false, coordinates, state)?;
+            }
         }
         self.conn.flush().map_err(input_failed)
     }
@@ -598,9 +765,10 @@ impl X11Input {
     /// keyboard and every modifier and button released on all exit paths.
     fn pointer_xtest(&self, event: &PointerEvent) -> CoreResult<()> {
         let modifiers = match event {
-            PointerEvent::Click { modifiers, .. } | PointerEvent::Drag { modifiers, .. } => {
-                *modifiers
-            }
+            PointerEvent::Click { modifiers, .. }
+            | PointerEvent::Drag { modifiers, .. }
+            | PointerEvent::MouseDown { modifiers, .. }
+            | PointerEvent::MouseUp { modifiers, .. } => *modifiers,
             PointerEvent::Move { .. } | PointerEvent::Scroll { .. } | PointerEvent::Hold { .. } => {
                 Modifiers::default()
             }
@@ -705,6 +873,16 @@ impl X11Input {
                 let (x, y) = validate_xtest_point(*x, *y)?;
                 self.xtest_motion(x, y)?;
                 self.scroll_xtest(*dx, *dy)
+            }
+            PointerEvent::MouseDown { x, y, button, .. } => {
+                let (x, y) = validate_xtest_point(*x, *y)?;
+                self.xtest_motion(x, y)?;
+                self.xtest_button(button_detail(*button), true)
+            }
+            PointerEvent::MouseUp { x, y, button, .. } => {
+                let (x, y) = validate_xtest_point(*x, *y)?;
+                self.xtest_motion(x, y)?;
+                self.xtest_button(button_detail(*button), false)
             }
         }
     }
@@ -1067,6 +1245,8 @@ fn pointer_mpx(wm: Wm<'_>, mpx: &mut Mpx, window: Window, event: &PointerEvent) 
     let path = match event {
         PointerEvent::Click { x, y, .. }
         | PointerEvent::Hold { x, y, .. }
+        | PointerEvent::MouseDown { x, y, .. }
+        | PointerEvent::MouseUp { x, y, .. }
         | PointerEvent::Move { x, y }
         | PointerEvent::Scroll { x, y, .. } => vec![validate_xtest_point(*x, *y)?],
         PointerEvent::Drag { path, .. } => path
@@ -1100,6 +1280,11 @@ fn pointer_mpx(wm: Wm<'_>, mpx: &mut Mpx, window: Window, event: &PointerEvent) 
             ..
         } => mpx.hold_mouse(window, (x, y), *button, keys, *duration),
         PointerEvent::Scroll { dx, dy, .. } => mpx.scroll(window, (x, y), *dx, *dy),
+        PointerEvent::MouseDown { .. } | PointerEvent::MouseUp { .. } => {
+            return Err(DesktopError::background_unavailable(format!(
+                "window {window} cannot receive split background mouseDown/mouseUp on X11; retry with takeover:true"
+            )));
+        }
     };
     let isolation = snapshot.check(wm, window);
     if isolation.is_err() {
@@ -1148,6 +1333,8 @@ fn pointer_endpoint(event: &PointerEvent) -> CoreResult<(i16, i16)> {
     match event {
         PointerEvent::Click { x, y, .. }
         | PointerEvent::Hold { x, y, .. }
+        | PointerEvent::MouseDown { x, y, .. }
+        | PointerEvent::MouseUp { x, y, .. }
         | PointerEvent::Move { x, y }
         | PointerEvent::Scroll { x, y, .. } => validate_xtest_point(*x, *y),
         PointerEvent::Drag { path, .. } => {
@@ -1261,5 +1448,7 @@ const fn event_kind(event: &PointerEvent) -> &'static str {
         PointerEvent::Drag { .. } => "drag",
         PointerEvent::Hold { .. } => "mouse hold",
         PointerEvent::Scroll { .. } => "scroll",
+        PointerEvent::MouseDown { .. } => "mouse down",
+        PointerEvent::MouseUp { .. } => "mouse up",
     }
 }

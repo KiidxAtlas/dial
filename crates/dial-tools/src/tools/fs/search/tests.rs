@@ -1202,7 +1202,9 @@ fn grep_footer_reports_the_continuation_budget_cause_in_every_mode() {
             state.cap = cap.map(str::to_string);
             let next = Some((path.clone(), 0));
             let text = if mode == OutputMode::Lines {
-                state.finish(&ws, next, "", false).map(|(text, _)| text)
+                state
+                    .finish(&ws, next, "", false)
+                    .map(|page| page.publish(&ws, "").0)
             } else {
                 state.finish_summary(&ws, next, "", false)
             }
@@ -1262,7 +1264,7 @@ fn prefetched_rows_use_observed_bytes_but_stale_witnesses_are_refused() {
     fs::write(&path, "replacement\n").unwrap();
     state.search_file(&ws, &path, &mut Vec::new(), Some(probed));
     assert_eq!(state.read_bytes, 0, "rendering must not reopen a probe");
-    let (output, _) = state.finish(&ws, None, "", true).unwrap();
+    let (output, _) = state.finish(&ws, None, "", true).unwrap().publish(&ws, "");
     assert!(output.contains("needle original"), "{output}");
     assert!(output.contains(GREP_WITNESS_WARNING), "{output}");
 }
@@ -1855,7 +1857,10 @@ fn grep_focus_prioritizes_the_selected_row_and_screens_the_matched_revision() {
         &mut bytes,
     );
     fs::write(&path, "def changed():\n    pass\n    return needle()\n").unwrap();
-    let (mut stale, focused) = state.finish(&ws, None, "walk complete", true).unwrap();
+    let (mut stale, focused) = state
+        .finish(&ws, None, "walk complete", true)
+        .unwrap()
+        .publish(&ws, "");
     preview::append_focused(&ws, focused.as_ref(), 3, &mut stale);
     assert!(stale.contains("[grep focus:"), "{stale}");
     assert!(!stale.contains("Source excerpts"), "{stale}");
@@ -2035,7 +2040,10 @@ fn grep_preview_reports_budget_omissions_and_refuses_changed_locations() {
         &mut bytes,
     );
     fs::write(dir.path().join("calc.py"), "def changed():\n    return 1\n").unwrap();
-    let (stale, _) = state.finish(&ws, None, "walk complete", true).unwrap();
+    let (stale, _) = state
+        .finish(&ws, None, "walk complete", true)
+        .unwrap()
+        .publish(&ws, "");
     assert!(
         grep_source_targets(&ws, &args, &stale).is_empty(),
         "{stale}"
@@ -2338,4 +2346,96 @@ fn grep_unique_file_returns_enclosing_declaration_with_edit_witness() {
         !multi.contains("1:fn calculate_backoff(attempt: u32) -> u64 {"),
         "multi-file grep should stay on the tighter window: {multi}"
     );
+}
+
+#[test]
+fn a_discarded_page_grants_no_edit_witnesses() {
+    let (dir, ws) = workspace();
+    let path = dir.path().join("source.txt");
+    fs::write(&path, "needle\nother\n").unwrap();
+    let path = ws.resolve("source.txt").unwrap();
+    let page = || {
+        let mut state = search_state(OutputMode::Lines, 10);
+        state.search_file(&ws, &path, &mut Vec::new(), None);
+        state.finish(&ws, None, "", true).unwrap()
+    };
+    let seen = || ws.store().witness_flags(&path, "needle\nother\n");
+    drop(page());
+    assert_eq!(seen(), [false, false]);
+    page().publish(&ws, "");
+    assert_eq!(seen(), [true, false]);
+}
+
+#[test]
+fn matched_text_resembling_a_footer_still_gets_context() {
+    let (dir, ws) = workspace();
+    fs::write(
+        dir.path().join("a.txt"),
+        "before\nset next_cursor= output size limit\nafter\n",
+    )
+    .unwrap();
+    let found = grep_with_workers(&ws, &json!({"pattern":"next_cursor="}), 1).unwrap();
+    assert!(
+        found.contains("before") && found.contains("after"),
+        "{found}"
+    );
+}
+
+#[test]
+fn paths_pages_list_every_directory_once_and_end() {
+    let (dir, ws) = workspace();
+    for path in ["a/b/c", "a/d", "e"] {
+        fs::create_dir_all(dir.path().join(path)).unwrap();
+    }
+    fs::write(dir.path().join("a/b/c/f.txt"), "").unwrap();
+    for kind in ["dir", "all"] {
+        let args = json!({"pattern":"**","type":kind});
+        let rows = |text: &str| -> Vec<String> {
+            let rows = text.lines().filter(|line| !line.starts_with('['));
+            rows.map(str::to_owned).collect()
+        };
+        let whole = rows(&glob_tool(&ws, &args).unwrap());
+        for limit in 1..=whole.len() {
+            let mut args = args.clone();
+            args["limit"] = json!(limit);
+            let mut paged = Vec::new();
+            for _ in 0..=whole.len() {
+                let text = glob_tool(&ws, &args).unwrap();
+                paged.extend(rows(&text));
+                args["cursor"] = page(&text)["next_cursor"].clone();
+                if args["cursor"].is_null() {
+                    break;
+                }
+            }
+            assert!(args["cursor"].is_null(), "{kind}/{limit}: {paged:?}");
+            assert_eq!(paged, whole, "{kind}/{limit}");
+        }
+    }
+}
+
+#[test]
+fn one_resource_searches_honor_every_output_mode() {
+    let (_dir, ws) = workspace();
+    let matcher = build_matcher("hit", false, false, false).unwrap();
+    let text = "a\nhit 1\nb\nc\nd\ne\nf\nhit 2\n";
+    let page = |skip, max| TextPage {
+        path: "artifact://x",
+        matcher: &matcher,
+        invert: false,
+        skip,
+        max,
+    };
+    let count = page(0, 1).summary(&ws, text, OutputMode::Count).unwrap();
+    assert!(count.starts_with("2 matches in 1 file\n"), "{count}");
+    let files = page(0, 1).summary(&ws, text, OutputMode::Files).unwrap();
+    assert!(files.starts_with("artifact://x (2 matches)\n"), "{files}");
+    let none = page(0, 1).summary(&ws, "", OutputMode::Count).unwrap();
+    assert!(none.starts_with("no matches\n"), "{none}");
+    assert!(page(1, 1).summary(&ws, text, OutputMode::Count).is_err());
+    let auto = page(0, 9).lines(text, None);
+    assert!(auto.contains("artifact://x-1-a\n") && auto.contains("[context="));
+    let bare = "artifact://x:2:hit 1\nartifact://x:8:hit 2\n";
+    assert_eq!(page(0, 9).lines(text, Some(0)), bare);
+    let first = page(0, 1).lines(text, None);
+    assert!(first.contains("cursor=\"1\"") && !first.contains("[context="));
 }

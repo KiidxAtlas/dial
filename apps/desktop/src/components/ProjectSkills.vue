@@ -5,22 +5,89 @@ import ErrorNotice from "./ErrorNotice.vue";
 import { ask } from "../confirmation";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { showToast } from "../bridge";
-import { applySaved, engineCall, loadEngineCommands, readable } from "../engineTools";
+import { applySaved, loadEngineCommands, readable } from "../engineTools";
 import { installedPackages, listedSkills, type SkillPackage } from "../skills";
 import SGroup from "./settings/SGroup.vue";
+import SNumber from "./settings/SNumber.vue";
+import SRow from "./settings/SRow.vue";
 import SSwitch from "./settings/SSwitch.vue";
 import ProjectToolPage from "./ProjectToolPage.vue";
-import { useProjectOperation, useProjectPage, type ProjectPageProps } from "./projectPage";
+import { useProjectOperation, useProjectPage, setupCall, type SetupPageProps } from "./projectPage";
 
-const props = defineProps<ProjectPageProps>();
+const DEFAULT_MAX_HINTS = 3;
+const props = defineProps<SetupPageProps>();
+/** `null` with no project open: everything here is then for every project. */
+const root = computed(() => props.snap.workspace?.root ?? null);
 const { data, load, page, loading, current } = useProjectPage(props, async latest => {
-  const result = await Promise.all([engineCall("list_skills"), engineCall("list_skills", { action: "installed" })]);
-  if (latest()) [data.value, extra.value] = result;
+  const result = await Promise.all([
+    setupCall(root.value, "list_skills"),
+    setupCall(root.value, "list_skills", { action: "installed" }),
+    setupCall<{ value?: unknown; scope?: string }>(root.value, "get_settings", { key: "skills.max_hints" }),
+  ]);
+  if (latest()) {
+    [data.value, extra.value] = result;
+    const saved = result[2];
+    maxHints.value = typeof saved?.value === "number" && Number.isInteger(saved.value) ? saved.value : DEFAULT_MAX_HINTS;
+    maxHintsScope.value = saved?.scope === "project" || saved?.scope === "global" ? saved.scope : null;
+  }
 });
-const { operation, releaseOperation } = useProjectOperation("skills", props.snap.workspace.root, load);
+const { operation, releaseOperation } = useProjectOperation("skills", root.value, load);
 const { busy, error: skillError, phase: skillPhase } = operation;
 
 const extra = ref<any>(null);
+const maxHints = ref(DEFAULT_MAX_HINTS);
+const maxHintsScope = ref<"project" | "global" | null>(null);
+const maxHintsStatus = ref<{ text: string; kind?: "ok" | "warn" | "bad" } | null>(null);
+async function saveMaxHints(value: number) {
+  if (busy.value || loading.value) return;
+  const from = root.value;
+  const scope = from === null ? "global" : "project";
+  busy.value = "max_hints";
+  skillError.value = "";
+  maxHintsStatus.value = { text: "Saving…" };
+  try {
+    await setupCall(from, "set_setting", { key: "skills.max_hints", value, scope });
+    if (!current(from)) return;
+    maxHints.value = value;
+    maxHintsScope.value = scope;
+    if (from !== null) await applySaved(from).catch(e => showToast(`Saved, but could not reload the running chat: ${readable(e)}`));
+    if (current(from)) maxHintsStatus.value = { text: "Saved", kind: "ok" };
+  } catch (e) {
+    if (current(from)) {
+      maxHintsStatus.value = { text: "Could not save", kind: "bad" };
+      skillError.value = `Could not save max skill hints: ${readable(e)}`;
+    }
+  } finally {
+    busy.value = "";
+    releaseOperation();
+  }
+}
+async function resetMaxHints() {
+  if (busy.value || loading.value || !maxHintsScope.value) return;
+  const from = root.value;
+  const where = maxHintsScope.value;
+  busy.value = "max_hints";
+  skillError.value = "";
+  maxHintsStatus.value = { text: "Resetting…" };
+  try {
+    await setupCall(from, "reset_setting", { key: "skills.max_hints", scope: where });
+    if (!current(from)) return;
+    const saved = await setupCall<{ value?: unknown; scope?: string }>(from, "get_settings", { key: "skills.max_hints" });
+    if (!current(from)) return;
+    maxHints.value = typeof saved?.value === "number" && Number.isInteger(saved.value) ? saved.value : DEFAULT_MAX_HINTS;
+    maxHintsScope.value = saved?.scope === "project" || saved?.scope === "global" ? saved.scope : null;
+    if (from !== null) await applySaved(from).catch(e => showToast(`Reset, but could not reload the running chat: ${readable(e)}`));
+    if (current(from)) maxHintsStatus.value = { text: "Reset", kind: "ok" };
+  } catch (e) {
+    if (current(from)) {
+      maxHintsStatus.value = { text: "Could not reset", kind: "bad" };
+      skillError.value = `Could not reset max skill hints: ${readable(e)}`;
+    }
+  } finally {
+    busy.value = "";
+    releaseOperation();
+  }
+}
 const skills = computed(() => listedSkills(data.value?.text ?? ""));
 const packages = computed(() => installedPackages(extra.value?.text ?? ""));
 const skillFilter = ref("");
@@ -29,6 +96,7 @@ const shownSkills = computed(() => {
   return q ? skills.value.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(q)) : skills.value;
 });
 const installSpec = ref("");
+const installDisabled = ref(true);
 interface SkillCatalogRow { id: string; title: string; summary: string; tags: string[] }
 interface SkillCatalog { rows: SkillCatalogRow[]; message?: string; error?: string | null }
 const skillCatalogOpen = ref(false);
@@ -42,9 +110,10 @@ const shownCatalogSkills = computed(() => {
     [row.title, row.summary, ...row.tags].some(text => text.toLowerCase().includes(q)));
 });
 let skillCatalogRequest = 0;
-watch(() => props.snap.workspace.root, () => {
+watch(root, () => {
   ++skillCatalogRequest;
   skillError.value = "";
+  maxHintsStatus.value = null;
   skillCatalogOpen.value = skillCatalogLoading.value = false;
   skillCatalog.value = null;
   skillCatalogError.value = skillCatalogFilter.value = "";
@@ -53,13 +122,13 @@ async function browseSkills() {
   skillCatalogOpen.value = true;
   skillCatalogLoading.value = true;
   skillCatalogError.value = "";
-  const root = props.snap.workspace.root;
+  const from = root.value;
   const request = ++skillCatalogRequest;
-  const latest = () => request === skillCatalogRequest && current(root);
+  const latest = () => request === skillCatalogRequest && current(from);
   try {
-    const { catalog } = await engineCall<{ catalog?: SkillCatalog }>("extension_action", {
+    const { catalog } = await setupCall<{ catalog?: SkillCatalog }>(from, "extension_action", {
       intent: { op: "catalog_browse", tab: "Skills", query: "", page: 1 },
-    }, root);
+    });
     if (!catalog || catalog.error) throw new Error(catalog?.error || "The engine did not return a skill catalog.");
     if (latest()) skillCatalog.value = catalog;
   } catch (e) {
@@ -68,10 +137,15 @@ async function browseSkills() {
     if (latest()) skillCatalogLoading.value = false;
   }
 }
+/** Where a skill comes from; other origins are names already. */
+const originLabel = (origin: string) => origin === "bundled" ? "Comes with Dial" : origin === "project" || origin === "user" ? `For ${scopeLabel(origin)}` : origin;
+/** The engine calls the two places a skill can live `project` and `user`. */
+const scopeLabel = (scope: string) => scope === "project" ? "this project" : "every project";
 type SkillAction = "install" | "import" | "update" | "remove" | "enable" | "disable";
-async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage, listing?: SkillCatalogRow) {
+async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage, listing?: SkillCatalogRow, disabled = false) {
   if (busy.value || loading.value) return;
-  const root = props.snap.workspace.root;
+  const from = root.value, scope = from === null ? "user" : "project";
+  const where = from ?? "every project";
   busy.value = listing ? `skill:${listing.id}` : pkg ? `${action}:${pkg.name}` : action;
   skillError.value = "";
   try {
@@ -82,27 +156,31 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
     }
     if (!target) return;
     const label = action[0].toUpperCase() + action.slice(1);
-    const summary = action === "import" ? `Import skills from ${target} into ${root}?`
+    const summary = action === "import" ? `Import skills from ${target} into ${where}?`
       : action === "install" ? listing
-        ? `Install “${listing.title}” from ${listing.tags[0]} for this project?\n\nSource: ${target}\nProject: ${root}\n\nInstall scripts are not run.`
-        : `Install the skill package ${target} in ${root}?`
-      : action === "remove" ? `Remove the ${pkg?.scopes.has("project") ? "project" : "user"}-scope package “${target}”? Its bundled skills will no longer be loaded from this copy.`
-      : action === "update" ? `Download updates for “${target}” in ${[...(pkg?.scopes ?? [])].join(" and ")} scope?`
+        ? `Install “${listing.title}” from ${listing.tags[0]} for ${from === null ? "every project" : "this project"}?\n\nSource: ${target}${from === null ? "" : `\nProject: ${from}`}\n\nInstall scripts are not run.`
+        : `Install the skill package ${target} ${from === null ? "for" : "in"} ${where}?${disabled ? "\n\nIts skills will be added turned off so you can browse and turn on the ones you want." : ""}`
+      : action === "remove" ? `Remove the package “${target}” from ${pkg?.scopes.has("project") ? "this project" : "every project"}? Its bundled skills will no longer be loaded from this copy.`
+      : action === "update" ? `Download updates for “${target}” for ${[...(pkg?.scopes ?? [])].map(scopeLabel).join(" and ")}?`
       : "";
     if (summary && !(await ask(summary, { title: `${label} skills`, kind: "warning", okLabel: label }))) return;
-    if (!current(root)) return;
-    const params = action === "import" ? { path: target, scope: "project" } : action === "install" ? { spec: target, scope: "project" } : { name: target };
+    if (!current(from)) return;
+    const params = action === "import"
+      ? { path: target, scope }
+      : action === "install"
+        ? { spec: target, scope, ...(disabled ? { disabled: true } : {}) }
+        : { name: target };
     skillPhase.value = action === "install" ? "Installing skill package…" : action === "import" ? "Importing skills…"
       : action === "update" ? `Updating ${target}…` : "Saving skill changes…";
-    const done = await engineCall<{ text: string }>("skill_action", { ...params, action, confirm: true }, root);
+    const done = await setupCall<{ text: string }>(from, "skill_action", { ...params, action, confirm: true });
     if (action === "install" && !listing) installSpec.value = "";
     skillPhase.value = "Refreshing installed skills…";
     showToast(done.text);
-    if (current(root)) {
-      await applySaved(root).catch(e => showToast(`Skill change saved, but could not reload the running chat: ${readable(e)}`));
-      if (!current(root)) return;
-      await Promise.all([load(), loadEngineCommands(true)]);
-      if (current(root) && skillCatalogOpen.value && ["install", "import", "remove"].includes(action)) await browseSkills();
+    if (current(from)) {
+      if (from !== null) await applySaved(from).catch(e => showToast(`Skill change saved, but could not reload the running chat: ${readable(e)}`));
+      if (!current(from)) return;
+      await Promise.all([load(), from !== null && loadEngineCommands(true)]);
+      if (current(from) && skillCatalogOpen.value && ["install", "import", "remove"].includes(action)) await browseSkills();
     }
   } catch (e) {
     skillError.value = `Could not ${action} skills: ${readable(e)}`;
@@ -115,7 +193,7 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
 <template>
   <ProjectToolPage which="skills" v-bind="page" :busy="busy" :phase="skillPhase">
     <p v-if="skillError" class="bad small" role="alert">{{ skillError }}</p>
-    <SGroup title="Browse skills">
+    <SGroup title="Browse skills" :description="root === null ? 'No project is open, so skills you add work in every project.' : undefined">
       <div v-if="!skillCatalogOpen" class="s-row">
         <p class="s-desc grow">Find skills from Anthropic, OpenAI, Vercel, and your configured registries.</p>
         <button class="btn btn-secondary" :disabled="!!busy" @click="browseSkills">Browse catalog</button>
@@ -138,19 +216,22 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
         </div>
       </template>
     </SGroup>
-    <SGroup title="Add skills">
-      <form class="s-row" @submit.prevent="changeSkill('install', installSpec.trim())">
-        <input v-model="installSpec" class="s-input grow" :disabled="!!busy" aria-label="Skill package to install" placeholder="Install from a git URL or registry/skill" />
-        <button class="btn btn-secondary" :disabled="!installSpec.trim() || !!busy || loading">{{ busy === "install" ? "Installing…" : "Install" }}</button>
-        <button type="button" class="btn btn-secondary" :disabled="!!busy || loading" @click="changeSkill('import')">{{ busy === "import" ? "Importing…" : "Import folder…" }}</button>
-      </form>
+    <SGroup title="Your skills" description="Dial picks one when it fits your task. To ask for one yourself, start a message with /skill: and its name.">
+      <template #aside><input v-model="skillFilter" class="s-input filter" aria-label="Filter skills" placeholder="Filter skills" /></template>
+      <div v-if="!shownSkills.length" class="s-empty"><template v-if="skillFilter">No skill matches “{{ skillFilter }}”. <button type="button" class="s-link" @click="skillFilter = ''">Clear filter</button></template><template v-else>No skills yet. Add one from the catalog above.</template></div>
+      <div v-for="s in shownSkills" :key="s.name" class="s-row">
+        <div class="s-row-text">
+          <div class="s-label"><b :title="s.on ? `/skill:${s.name}` : undefined">{{ s.name }}</b><span v-if="s.origin" class="s-tag">{{ originLabel(s.origin) }}</span><span v-if="!s.on" class="s-tag">Off</span></div>
+          <p class="s-desc">{{ s.description }}</p>
+        </div>
+        <SSwitch :model-value="s.on" :label="s.name" :disabled="!!busy || loading" :title="s.on ? 'Turn off' : 'Turn on'" @update:model-value="changeSkill(s.on ? 'disable' : 'enable', s.name)" />
+      </div>
     </SGroup>
-    <SGroup title="Installed packages" description="Update affects the whole package. Turn individual skills on or off below.">
-      <div v-if="!packages.length" class="s-empty">No skill packages installed. Browse the catalog or add one above.</div>
+    <SGroup v-if="packages.length" title="Added packages" description="One package can hold several skills. Updating or removing it affects all of them.">
       <div v-for="pkg in packages" :key="pkg.name" class="s-row">
         <div class="s-row-text">
-          <div class="s-label"><b class="mono">{{ pkg.name }}</b><span v-for="scope in pkg.scopes" :key="scope" class="s-tag">{{ scope }}</span></div>
-          <p class="s-desc">{{ [...pkg.skills].join(', ') }}</p>
+          <div class="s-label"><b>{{ pkg.name }}</b><span v-for="scope in pkg.scopes" :key="scope" class="s-tag">{{ scopeLabel(scope) }}</span></div>
+          <p v-if="[...pkg.skills].join() !== pkg.name" class="s-desc">{{ [...pkg.skills].join(', ') }}</p>
         </div>
         <div class="s-control">
           <button class="s-link" :disabled="!!busy || loading" @click="changeSkill('update', pkg.name, pkg)">{{ busy === `update:${pkg.name}` ? "Updating…" : "Update" }}</button>
@@ -158,16 +239,37 @@ async function changeSkill(action: SkillAction, target = "", pkg?: SkillPackage,
         </div>
       </div>
     </SGroup>
-    <SGroup title="Skills in this project" description="Start a chat message with /skill:name followed by your task to request an enabled skill.">
-      <template #aside><input v-model="skillFilter" class="s-input filter" aria-label="Filter skills" placeholder="Filter skills" /></template>
-      <div v-if="!shownSkills.length" class="s-empty"><template v-if="skillFilter">No skill matches “{{ skillFilter }}”. <button type="button" class="s-link" @click="skillFilter = ''">Clear filter</button></template><template v-else>No skills in this project yet. Install one from the catalog or a git URL above.</template></div>
-      <div v-for="s in shownSkills" :key="s.name" class="s-row">
-        <div class="s-row-text">
-          <div class="s-label"><b class="mono">{{ s.on ? `/skill:${s.name}` : s.name }}</b><span v-if="s.origin" class="s-tag">{{ s.origin }}</span><span v-if="!s.on" class="s-tag">Off</span></div>
-          <p class="s-desc">{{ s.description }}</p>
-        </div>
-        <SSwitch :model-value="s.on" :label="s.name" :disabled="!!busy || loading" :title="s.on ? 'Turn off' : 'Turn on'" @update:model-value="changeSkill(s.on ? 'disable' : 'enable', s.name)" />
-      </div>
+    <SGroup title="Add from a link or folder">
+      <form class="s-row" @submit.prevent="changeSkill('install', installSpec.trim(), undefined, undefined, installDisabled)">
+        <input v-model="installSpec" class="s-input grow" :disabled="!!busy" aria-label="Skill package to install" placeholder="Paste a git link, or type registry/skill" />
+        <button class="btn btn-secondary" :disabled="!installSpec.trim() || !!busy || loading">{{ busy === "install" ? "Installing…" : "Install" }}</button>
+        <button type="button" class="btn btn-secondary" :disabled="!!busy || loading" @click="changeSkill('import')">{{ busy === "import" ? "Importing…" : "Import folder…" }}</button>
+      </form>
+      <SRow label="Add skills turned off" description="Browse them first, then turn on the ones you want.">
+        <SSwitch v-model="installDisabled" label="Add skills turned off" :disabled="!!busy || loading" />
+      </SRow>
+    </SGroup>
+    <SGroup title="Skill hints">
+      <SRow
+        label="Max skill hints"
+        description="Most enabled skills named in the Skill hint line added to a user message. Set to 0 to disable skill hints."
+        hint="skills.max_hints (default 3)"
+        :modified="maxHints !== DEFAULT_MAX_HINTS"
+        :badge="maxHintsScope ? { label: maxHintsScope === 'project' ? 'This project' : 'Every project' } : null"
+        :reset-title="maxHintsScope ? `Reset ${maxHintsScope === 'project' ? 'project' : 'global'} value` : undefined"
+        :status="maxHintsStatus"
+        @reset="resetMaxHints"
+      >
+        <SNumber
+          :model-value="maxHints"
+          label="Max skill hints"
+          :min="0"
+          :max="10"
+          :step="1"
+          :integer="true"
+          @update:model-value="saveMaxHints"
+        />
+      </SRow>
     </SGroup>
   </ProjectToolPage>
 </template>

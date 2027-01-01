@@ -1506,3 +1506,43 @@ fn git_sync_cancellation_kills_running_command_promptly() {
             .contains("stopped")
     );
 }
+
+#[test]
+fn openable_external_allows_files_and_folders_but_refuses_runnables() {
+    let dir = Scratch::new("openable-external");
+    let image = dir.0.join("shot.png");
+    let note = dir.0.join("notes.md");
+    let script = dir.0.join("run.command");
+    let missing = dir.0.join("nope.txt");
+    fs::write(&image, b"png").unwrap();
+    fs::write(&note, "hello").unwrap();
+    fs::write(&script, "echo hi").unwrap();
+
+    assert_eq!(
+        openable_external(image.to_str().unwrap()).unwrap(),
+        fs::canonicalize(&image).unwrap()
+    );
+    assert_eq!(
+        openable_external(note.to_str().unwrap()).unwrap(),
+        fs::canonicalize(&note).unwrap()
+    );
+    assert_eq!(
+        openable_external(dir.0.to_str().unwrap()).unwrap(),
+        fs::canonicalize(&dir.0).unwrap()
+    );
+    assert!(
+        openable_external("relative/notes.md")
+            .unwrap_err()
+            .contains("absolute")
+    );
+    assert!(
+        openable_external(script.to_str().unwrap())
+            .unwrap_err()
+            .contains("program or script")
+    );
+    assert!(
+        openable_external(missing.to_str().unwrap())
+            .unwrap_err()
+            .contains("Could not find")
+    );
+}

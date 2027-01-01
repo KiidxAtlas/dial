@@ -37,8 +37,12 @@ pub(crate) struct Change {
     pub report: Option<String>,
     pub seen_after: Option<Vec<bool>>,
     pub authored_whole: bool,
+    /// `after` is `before` with the model's exact old text replaced by its exact new text.
+    pub literal_replacement: bool,
     /// The captured original was revision-pinned by the caller; do not rebase this proposal.
     pub require_exact_before: bool,
+    /// `after` must be saved byte for byte; format-on-write leaves it alone.
+    pub exact: bool,
     pub projection: Option<crate::tools::edit::edit_source::Projection>,
     permissions: Option<Permissions>,
 }
@@ -86,6 +90,18 @@ impl Change {
         }
     }
 
+    /// Whether installing this change alters the permissions of an existing file.
+    pub fn mode_changed(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.before
+                .as_ref()
+                .is_some_and(|before| self.permissions.as_ref() != Some(&before.permissions))
+        }
+        #[cfg(not(unix))]
+        false
+    }
+
     fn new(path: PathBuf, before: Option<Original>, after: Option<String>) -> Self {
         let permissions = before.as_ref().map(|original| original.permissions.clone());
         Self {
@@ -95,7 +111,9 @@ impl Change {
             report: None,
             seen_after: None,
             authored_whole: false,
+            literal_replacement: false,
             require_exact_before: false,
+            exact: false,
             projection: None,
             permissions,
         }
@@ -342,6 +360,13 @@ fn preflight(ws: &Workspace, changes: &[Change]) -> Result<(), String> {
     Ok(())
 }
 
+/// A finished commit: what to tell the caller, and the files format-on-write rewrote afterwards
+/// with their saved text. Receipts and witnesses must describe that text, not the proposed one.
+pub(crate) struct Committed {
+    pub warnings: Vec<String>,
+    pub formatted: Vec<(PathBuf, String)>,
+}
+
 /// Commits like [`commit`]. `origin` says why the change is published: a format-on-write commit
 /// must not format again (see [`lsp::WriteOrigin`]). Checkpoint observation is the same for all.
 pub(crate) fn commit_as(
@@ -349,16 +374,32 @@ pub(crate) fn commit_as(
     changes: &[Change],
     origin: lsp::WriteOrigin,
 ) -> Result<Vec<String>, String> {
+    commit_published(ws, changes, origin).map(|committed| committed.warnings)
+}
+
+pub(crate) fn commit_published(
+    ws: &Workspace,
+    changes: &[Change],
+    origin: lsp::WriteOrigin,
+) -> Result<Committed, String> {
     let _lease = super::document_transaction::Lease::acquire(
         changes.iter().map(|change| change.path.clone()),
     )?;
     crate::tools::exec::execution::before_commit()?;
     preflight(ws, changes)?;
     // Plain text in a workspace root goes to the editor client; otherwise the local transaction runs.
+    let mut formatted = Vec::new();
     let mut warnings = if changes.is_empty() {
         Vec::new()
     } else if let Some(done) = client_commit(ws, changes) {
-        done?
+        let mut warnings = done?;
+        for change in changes.iter().filter(|change| change.mode_changed()) {
+            warnings.push(format!(
+                "{}: the editor client saves text only; its execute permission was not changed",
+                ws.rel(&change.path)
+            ));
+        }
+        warnings
     } else {
         imp::commit(ws, changes)?
     };
@@ -366,7 +407,7 @@ pub(crate) fn commit_as(
         changes
             .iter()
             .filter(|change| match (&change.before, &change.after) {
-                (Some(before), Some(after)) => before.text != *after,
+                (Some(before), Some(after)) => before.text != *after || change.mode_changed(),
                 (None, None) => false,
                 _ => true,
             })
@@ -382,7 +423,18 @@ pub(crate) fn commit_as(
         })
         .collect();
     if !paths.is_empty() {
-        let notes = lsp::writethrough(ws, &paths, origin);
+        let exact: Vec<PathBuf> = changes
+            .iter()
+            .filter(|change| {
+                change.exact
+                    || change.projection.is_some()
+                    || change.before.as_ref().map(|before| &before.text) == change.after.as_ref()
+            })
+            .map(|change| change.path.clone())
+            .collect();
+        let published = lsp::publish_commit(ws, &paths, &exact, origin);
+        formatted = published.formatted;
+        let notes = published.notes;
         if !notes.trim().is_empty() {
             warnings.push(notes.trim_end().to_owned());
         }
@@ -398,5 +450,8 @@ pub(crate) fn commit_as(
             }
         }
     }
-    Ok(warnings)
+    Ok(Committed {
+        warnings,
+        formatted,
+    })
 }

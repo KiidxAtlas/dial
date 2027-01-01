@@ -94,6 +94,23 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(follow[-2:], ["--print", values["prompt"]])
         self.assertIn("anthropic/claude-sonnet-4-6", follow)
 
+    def test_tool_origin_uses_execution_ids_not_names_or_summaries(self):
+        calls = [{"name": "bash", "summary": "check", "call_id": key}
+                 for key in ("c1", "focused-check:build", "focused-check:test")]
+        _, dial = cross_agent.parse_dial_json(json.dumps({**DIAL_RESULT, "tool_calls": calls}))
+        events = [{"type": "message_end", "message": {"role": "assistant", "usage": {"input": 2},
+                   "content": [{"type": "toolCall", "id": "p1", "name": "bash"}]}},
+                  {"type": "tool_execution_end", "toolName": "bash", "toolCallId": "p1"}]
+        _, pi = cross_agent.parse_omp_json("\n".join(map(json.dumps, events)))
+        total = cross_agent.empty_usage()
+        for usage, expected in [(dial, (3, 1, 2)), (pi, (1, 1, 0))]:
+            self.assertEqual((usage["tool_calls"], usage["model_tool_calls"], usage["automatic_tool_calls"]), expected)
+            cross_agent.add_usage(total, usage, {"delegation_tools": []})
+        self.assertEqual((total["model_tool_calls"], total["automatic_tool_calls"]), (2, 2))
+        _, legacy = cross_agent.parse_dial_json(json.dumps(DIAL_RESULT))
+        cross_agent.add_usage(total, legacy, {"delegation_tools": []})
+        self.assertEqual((total["tool_calls"], total["model_tool_calls"], total["automatic_tool_calls"]), (6, None, None))
+
     def test_both_agents_normalize_to_the_same_usage_fields(self):
         text, dial = cross_agent.parse_dial_json("notice\n" + json.dumps(DIAL_RESULT))
         self.assertEqual(text, "4")
@@ -106,6 +123,61 @@ class ParserTests(unittest.TestCase):
         for usage in (dial, omp):
             self.assertTrue(usage["usage_complete"])
             self.assertEqual(usage["models"], ["anthropic/claude-sonnet-4-6"])
+            self.assertIsNone(usage["generation"]["observed_tool_argument_bytes"])
+            self.assertIsNone(usage["generation"]["observed_thinking_bytes"])
+            self.assertIsNone(usage["generation"]["reasoning_tokens"])
+        self.assertIsNone(dial["generation"]["observed_reply_text_bytes"])
+        self.assertEqual(omp["generation"]["observed_reply_text_bytes"], 1)
+
+    def test_pi_does_not_measure_progress_as_the_missing_final_answer(self):
+        for content in (None, [{"type": "toolCall", "arguments": {}}], [{"type": "text", "text": 3}]):
+            with self.subTest(content=content):
+                last = {"type": "message_end", "message": {**OMP_EVENTS[4]["message"], "content": content}}
+                text, usage = cross_agent.parse_omp_json("\n".join(map(json.dumps, [OMP_EVENTS[4], last])))
+                self.assertEqual(text, "4")
+                self.assertIsNone(usage["generation"]["final_text_bytes"])
+
+    def test_pi_counts_completed_assistant_content_once_without_retaining_it(self):
+        first = {**OMP_EVENTS[2]["message"], "content": [
+            {"type": "text", "text": "é"}, {"type": "text", "text": "!"},
+            {"type": "thinking", "thinking": "private", "thinkingSignature": "signature"},
+            {"type": "toolCall", "name": "read", "arguments": {"path": "猫"}}]}
+        last = {**OMP_EVENTS[4]["message"], "content": "🙂"}
+        events = [*OMP_EVENTS[:2], {"type": "message_update", "message": first},
+                  {"type": "message_end", "message": first},
+                  {"type": "tool_execution_start", "args": {"path": "猫"}}, OMP_EVENTS[3],
+                  {"type": "message_end", "message": last}, {"type": "agent_end", "messages": [first, last]}]
+        text, usage = cross_agent.parse_omp_json("\n".join(map(json.dumps, events)))
+        self.assertEqual(text, "🙂")
+        self.assertEqual((usage["requests"], usage["tool_calls"], usage["output"]), (2, 1, 80))
+        self.assertEqual(usage["generation"], {
+            "observed_reply_text_bytes": 7, "observed_tool_argument_bytes": len('{"path":"猫"}'.encode()),
+            "final_text_bytes": 4, "observed_thinking_bytes": 7, "reasoning_tokens": None})
+        for private in ("private", "signature", "猫", "é", "🙂"):
+            self.assertNotIn(private, json.dumps(usage, ensure_ascii=False))
+
+    def test_pi_redacted_thinking_and_partial_reasoning_do_not_imply_zero(self):
+        for reported, expected in (({}, None), ({"reasoningTokens": 0}, 3)):
+            with self.subTest(reported=reported):
+                messages = [{"role": "assistant", "usage": {"output": 12, "reasoningTokens": 3},
+                             "content": [{"type": "thinking", "redacted": True, "thinking": ""}]},
+                            {"role": "assistant", "usage": {"output": 5, **reported}, "content": "done"}]
+                _, usage = cross_agent.parse_omp_json("\n".join(
+                    json.dumps({"type": "message_end", "message": message}) for message in messages))
+                self.assertEqual(usage["output"], 17)
+                self.assertEqual(usage["generation"]["reasoning_tokens"], expected)
+                self.assertIsNone(usage["generation"]["observed_thinking_bytes"])
+                self.assertEqual(usage["generation"]["observed_tool_argument_bytes"], 0)
+
+    def test_dial_reasoning_requires_complete_explicit_coverage(self):
+        for covered, reasoning, expected in ((0, 0, None), (1, 9, None), (3, 0, 0), (3, 9, 9), (3, True, None)):
+            with self.subTest(covered=covered, reasoning=reasoning):
+                all_usage = {**DIAL_RESULT["usage"]["total"]["all"], "reasoning": reasoning,
+                             "reasoning_reported_responses": covered}
+                result = {**DIAL_RESULT, "usage": {"total": {"all": all_usage}}}
+                _, usage = cross_agent.parse_dial_json(json.dumps(result))
+                self.assertEqual(usage["generation"]["reasoning_tokens"], expected)
+                self.assertEqual(usage["output"], 50)
 
     def test_dial_stream_diagnostics_do_not_double_count_final_usage(self):
         result = {**DIAL_RESULT, "efficiency": DIAL_EFFICIENCY}
@@ -125,6 +197,9 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((usage["requests"], usage["input_total"], usage["tool_calls"],
                           usage["tool_errors"]), (3, 1000, 2, 1))
         self.assertEqual(usage["efficiency"]["projection_bytes"], DIAL_EFFICIENCY["projection_bytes"])
+        self.assertEqual(usage["generation"], {
+            "observed_reply_text_bytes": 2, "observed_tool_argument_bytes": 8,
+            "final_text_bytes": 1, "observed_thinking_bytes": None, "reasoning_tokens": None})
         self.assertEqual((text, usage), cross_agent.parse_dial_json(json.dumps(result)))
         # Diagnostics without a terminal result never establish complete usage or an answer.
         incomplete = "\n".join(json.dumps(event) for event in events[:-1])
@@ -480,6 +555,10 @@ class TrialTests(unittest.TestCase):
         self.assertTrue(record["passed"])
         self.assertEqual(record["skipped_compactions"], 1)
         self.assertEqual(record["usage"]["requests"], 2)
+        self.assertEqual(record["usage"]["output"], 4)
+        self.assertEqual(record["usage"]["generation"]["final_text_bytes"], 8)
+        self.assertIsNone(record["usage"]["generation"]["observed_reply_text_bytes"])
+        self.assertEqual([turn["usage"]["generation"]["final_text_bytes"] for turn in record["turns"]], [4, 4])
 
     def test_failed_turn_or_wrong_outcome_fails_and_escaping_paths_never_pass(self):
         failed = self.trial({"id": "f", "prompt": "fail", "checks": [{"kind": "file_exists", "path": "seed.txt"}]})

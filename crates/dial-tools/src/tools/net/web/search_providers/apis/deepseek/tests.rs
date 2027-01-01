@@ -8,6 +8,7 @@ fn query<'a>(text: &'a str, filter: &'a DomainFilter, recency: Option<Recency>) 
         limit: 4,
         recency,
         today: 19_723,
+        intent: None,
         filter,
     }
 }

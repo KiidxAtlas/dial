@@ -1102,3 +1102,51 @@ fn per_domain_validates_all_queries_before_dispatch() {
         assert!(SearchArgs::parse(&args).is_err(), "{args}");
     }
 }
+
+#[test]
+fn research_merges_partial_evidence_without_duplicate_urls() {
+    let server = serve(|path, _| {
+        let query = fetch::percent_decode(path);
+        if query.contains("limitations") {
+            return Reply::status(400);
+        }
+        let url = if query.contains("official") {
+            "https://docs.rs/a"
+        } else {
+            "https://github.com/a"
+        };
+        Reply::ok("application/json", json!([{"title":"source", "url":url, "snippet":"evidence"}, {"title":"shared", "url":"https://example.org"}]).to_string())
+    });
+    let config = search_config(format!("{}/?q={{query}}", server.base));
+    let out = run(
+        &search_tool(),
+        &config,
+        json!({"query":"test", "intent":"research"}),
+    );
+    assert!(!out.is_error, "{}", out.text);
+    assert!(out.text.contains("counterevidence: failed"));
+    let data = out.data.unwrap();
+    assert!(
+        data["note"]
+            .as_str()
+            .unwrap()
+            .contains("counterevidence: failed")
+    );
+    assert_eq!(data["intent"], "research");
+    assert_eq!(data["cached"], false);
+    assert_eq!(data["results"].as_array().unwrap().len(), 3);
+    assert_eq!(data["results"][1]["url"], "https://github.com/a");
+    assert_eq!(data["results"][0]["origin"]["branch"], "primary");
+    assert_eq!(data["results"][1]["origin"]["branch"], "implementations");
+    assert_eq!(data["results"][1]["origin"]["provider"], Value::Null);
+    assert_eq!(data["results"][1]["origin"]["cached"], false);
+    for args in [
+        json!({"query":"x","intent":"bad"}),
+        json!({"query":"x","intent":"research","per_domain":true,"domains":["example.org"]}),
+        json!({"query":"x","cache":"yes"}),
+        json!({"query":"x".repeat(490),"intent":"research"}),
+    ] {
+        assert!(run(&search_tool(), &config, args).is_error);
+    }
+    assert_eq!(server.hits.load(Ordering::SeqCst), 3);
+}
