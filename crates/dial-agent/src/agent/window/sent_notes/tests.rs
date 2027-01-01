@@ -81,11 +81,18 @@ fn compact_anthropic_first_request_budget() {
     let body = unattended_request(false, "Fix the parser.");
     let tools = body["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    let system = body["system"].to_string().len();
-    let schemas = body["tools"].to_string().len();
-    let total = body.to_string().len();
-    eprintln!("Messages bytes: system={system} schemas={schemas} total={total}");
     let policy = body["system"].to_string();
+    // The tools installed on this machine are listed in the prompt. Budget Dial's own text only,
+    // so the result does not depend on the host.
+    let inventory =
+        Value::from(crate::tools::fs::system::session_inventory().compact()).to_string();
+    let inventory = inventory.trim_matches('"');
+    assert_eq!(policy.matches(inventory).count(), 1);
+    let host = inventory.len();
+    let system = policy.len() - host;
+    let schemas = body["tools"].to_string().len();
+    let total = body.to_string().len() - host;
+    eprintln!("Messages bytes: system={system} schemas={schemas} total={total} host={host}");
     for rule in [
         "representative",
         "output fields",
@@ -96,8 +103,8 @@ fn compact_anthropic_first_request_budget() {
     }
     assert_eq!(names, ["edit", "eval", "read", "shell", "tools", "write"]);
     assert!(tools.iter().all(|tool| tool["defer_loading"] != true));
-    assert!(system > 100 && system <= 4300);
-    assert!(schemas <= 6200 && total <= 10500);
+    assert!(system > 100 && system <= 3800);
+    assert!(schemas <= 6200 && total <= 10000);
 }
 
 #[test]
