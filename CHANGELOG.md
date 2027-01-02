@@ -74,6 +74,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ### Fixed
 
+- Dial Desktop release builds compile the bundled FFmpeg and ffprobe on Windows x64 and Arm64. This build failure delayed Desktop 0.4.16; the 0.4.16 CLI was not affected. Pull requests that change the media build now run it on both.
+
 - Selected text in a Dial Desktop chat stays in place when a turn ends or the prompt box gets shorter.
 
 - On macOS and Linux, a command stopped by its time limit or by cancellation no longer leaves programs started through `timeout` running and using CPU. [Shell](docs/shell.md)
