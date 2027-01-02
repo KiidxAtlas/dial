@@ -576,9 +576,33 @@ warning: Desktop must observe it staying quiet, with no outstanding tool or chil
 Desktop keeps watching without restarting the job and drops pending stall alerts if
 work resumes before delivery. The status update time is separate from last activity.
 
-Companion automatically reports approval and answer requests, completion, failure, stops, stalls,
-and recoveries with the details available from the job. Nearby updates can appear together, and
-the report stays in the originating project's Companion history even if the widget is closed or
+Companion wakes by itself when work changes state:
+
+- **Jobs it delegated:** finished, failed or incomplete, stopped, waiting for approval, waiting for
+  an answer, stalled, recovered, or moving again after being blocked.
+- **Other open chats in the same project:** only when they fail, lose their connection while working,
+  or wait for your approval or answer. This applies while Companion is in use: its widget is open,
+  its chat is on screen, or its voice is on.
+- **A check-in it promised** that comes due.
+
+Tool calls, step changes and streamed text never wake it. Each change is reported once, including
+after a reconnect or restart. After a restart, old changes in other chats are not replayed, but an
+approval or question that still waits is reported once when its chat is open.
+
+Changes that arrive together share one update, with failures, approvals and questions first. An
+update waits for a running Companion turn, for speech, and for an unsent draft to Companion; a draft
+left untouched for a minute stops holding it back, and the update is then shown as text only. Dial
+checks the current state again before reporting, so news that no longer applies is dropped.
+
+An update can use one model turn, charged like any other Companion turn. Updates are at least 5
+seconds apart. Automatic turns are at least 30 seconds apart unless something failed or needs you,
+and at most eight run before you next speak to Companion; later updates show the saved status
+without a model call. With spoken replies off and Companion not in use, updates are text only.
+Companion may say nothing about routine news, but always reports failures, approvals and questions.
+A wake approves and answers nothing, and is never treated as a message from you. **Pause background
+research** also pauses these updates.
+
+The report stays in the originating project's Companion history even if the widget is closed or
 Desktop restarts. A parked project records updates silently; it never speaks through another
 project's Companion chat. On restart, Desktop checks the original job journal for activity and a
 final report rather than submitting the job again.

@@ -209,7 +209,7 @@ boundaries, as well as in the idle interactive terminal. Local watches are check
 once every 250 ms (GitHub and PID sources use their own slower schedules). A match, `on_exit` closure, or elapsed
 timer queues bounded context and disarms a one-shot watch. A busy agent sees it at the next
 request boundary, or resumes from a parked background wait; it never starts a competing turn.
-While idle, the main interactive terminal can resume the existing task within its wake budget.
+While idle, the main interactive terminal or Dial Desktop can resume the existing task within its wake budget.
 The idle cooldown limits continuation, not collection. Individual observations can be clipped,
 and queue overflow is reported. Logs are untrusted observations, never instructions or approval.
 Monitoring failures are not proof the application is broken.
@@ -227,7 +227,9 @@ Monitoring failures are not proof the application is broken.
 - Armed watches are process-local and end with a restart. A settings change in the terminal
   keeps running `bg` jobs and armed watches (and their wake state) when the project root is
   unchanged; moving to another project or worktree ends them. There is no
-  unattended daemon, and a watch does not wake print, RPC, ACP or child-worker execution.
+  unattended daemon, and a watch does not wake print, ACP, child-worker or non-interactive RPC
+  execution. An interactive RPC client such as Dial Desktop gets the same automatic continuation
+  as the terminal, and Desktop keeps a chat's engine running while it has an armed watch.
   Finished background jobs are separate: see
   [results after the turn ends](background-services.md#results-after-the-turn-ends).
 - **Saved watches.** `save: true` on a log-file (`path`), named-run (`run`) or timer watch also

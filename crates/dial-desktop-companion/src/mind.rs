@@ -29,6 +29,8 @@ const MAX_TEXT: usize = 300;
 const MAX_DETAIL: usize = 1500;
 const MAX_RESULT: usize = 4000;
 const MAX_NOTES: usize = 40;
+/// Settled session events kept so that reopening a session cannot announce them again.
+const MAX_TOLD_EVENTS: i64 = 200;
 const NOTE_KINDS: &[&str] = &["person", "preference", "decision", "project"];
 const FOLLOW_UP_INTERVAL: u64 = 5 * 60;
 const DELEGATION_NOTICE_INTERVAL: u64 = 5;
@@ -483,6 +485,93 @@ pub struct DelegationNotice {
     pub speech: String,
     /// Structured evidence for the model, separate from widget text and fallback speech.
     pub facts: Vec<serde_json::Value>,
+    /// The lines of `text` that are still true, for the model. Empty when everything is history.
+    pub news: String,
+    /// Something failed or waits for the user, so Companion may not stay silent about it.
+    pub urgent: bool,
+}
+
+/// A failure, approval or question in a session Companion did not start, or a check-in that
+/// came due. `key` names the session and the exact transition, so it is told only once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEvent {
+    pub key: String,
+    pub session_id: String,
+    pub state: &'static str,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+struct PendingEvent {
+    id: i64,
+    session_id: Option<String>,
+    state: String,
+    title: String,
+    detail: Option<String>,
+}
+
+impl PendingEvent {
+    /// The title and detail come from a session, so they stay one clipped line of data.
+    fn line(&self) -> String {
+        let title = fact(&self.title, 100);
+        let mut line = if self.state == "check_in" {
+            format!("Check-in due: {title}.")
+        } else {
+            let state = match self.state.as_str() {
+                "needs_approval" => "needs approval",
+                "needs_answer" => "needs answer",
+                state => state,
+            };
+            format!("Other session \u{201c}{title}\u{201d}: {state}.")
+        };
+        if let Some(detail) = &self.detail {
+            line.push(' ');
+            line.push_str(&fact(detail, MAX_TEXT));
+        }
+        line
+    }
+
+    fn speech(&self) -> String {
+        match self.state.as_str() {
+            "needs_approval" => "Another session needs your approval.",
+            "needs_answer" => "Another session has a question for you.",
+            "disconnected" => "Another session lost its connection.",
+            "check_in" => "I'm checking back on something now.",
+            _ => "Another session hit a problem.",
+        }
+        .into()
+    }
+}
+
+/// States that come before completions and are never left unsaid.
+pub fn urgent(state: &str) -> bool {
+    matches!(
+        state,
+        "failed" | "needs_approval" | "needs_answer" | "disconnected"
+    )
+}
+
+fn joined(lines: &mut [(bool, String)]) -> String {
+    lines.sort_by_key(|(urgent, _)| !urgent);
+    lines
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One sentence for the batch. A single item that needs the user is named over the rest.
+fn combined_speech(mut items: Vec<(bool, String)>) -> String {
+    let needs_user = items.iter().filter(|(urgent, _)| *urgent).count();
+    if needs_user == 1 {
+        items.retain(|(urgent, _)| *urgent);
+    }
+    match items.len() {
+        0 => String::new(),
+        1 => items.remove(0).1,
+        _ if needs_user > 1 => "Several jobs need your attention.".into(),
+        _ => "I have updates on several jobs.".into(),
+    }
 }
 
 /// Reject diagnostics rather than trying to edit them into spoken prose. A rejected model
@@ -823,6 +912,10 @@ impl Mind {
              CREATE TABLE IF NOT EXISTS delegation_updates (
                  id INTEGER PRIMARY KEY, delegation_id INTEGER NOT NULL, state TEXT NOT NULL,
                  summary TEXT, updated INTEGER NOT NULL, started INTEGER);
+             CREATE TABLE IF NOT EXISTS session_events (
+                 id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, session_id TEXT, state TEXT NOT NULL,
+                 title TEXT NOT NULL, detail TEXT, created INTEGER NOT NULL,
+                 told INTEGER NOT NULL DEFAULT 0, current INTEGER NOT NULL DEFAULT 1);
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
         for (table, column, migration) in [
@@ -883,6 +976,12 @@ impl Mind {
             "UPDATE tasks SET state = 'queued' WHERE state = 'running'",
             [],
         )?;
+        // An untold session event from an earlier run is old news. Anything still waiting is seen
+        // again when its session opens; the told rows stay so it is not announced twice.
+        db.execute(
+            "DELETE FROM session_events WHERE told = 0 AND state != 'check_in'",
+            [],
+        )?;
         // Snapshot transitions, not just the latest row. An approval can be resolved before
         // Companion is free; the next transition must not overwrite the pending report.
         db.execute_batch(
@@ -919,11 +1018,15 @@ impl Mind {
                              AND NOT (NEW.turn IS NOT NULL AND NEW.turn IS OLD.turn AND NEW.state IS OLD.last_terminal))
                         OR (NEW.state = 'running' AND NEW.summary IS NOT NULL AND NEW.summary IS NOT OLD.summary
                             AND NOT EXISTS (SELECT 1 FROM delegation_updates WHERE delegation_id = NEW.id AND state = 'idle'))
+                         -- A job that was reported as blocked is moving again.
+                         OR (NEW.state = 'running' AND OLD.state IN ('needs_approval', 'needs_answer') AND NEW.summary IS NULL
+                             AND NOT EXISTS (SELECT 1 FROM delegation_updates WHERE delegation_id = NEW.id))
                          OR (NEW.state IN ('needs_approval', 'needs_answer') AND NEW.summary IS NOT OLD.summary);
                  -- A stall is a provisional warning, not a historical outcome.
                  -- If it cleared before publication, announce neither half.
+                 -- A resume is equally provisional: the next transition says more.
                  DELETE FROM delegation_updates WHERE delegation_id = NEW.id
-                     AND state = 'idle' AND revision != OLD.revision + 1;
+                     AND (state = 'idle' OR (state = 'running' AND summary IS NULL)) AND revision != OLD.revision + 1;
                  END;
              -- A pending stop neither proves cancellation nor authorizes interrupting a later turn.
              UPDATE delegations SET state = 'unknown', summary = NULL
@@ -1092,6 +1195,10 @@ impl Mind {
         tx.execute(
             "INSERT INTO tasks (goal, state, created) VALUES (?1, 'queued', ?2)",
             params![goal, now as i64],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO session_events (key, state, title, created) VALUES (?1, 'check_in', ?2, ?3)",
+            params![format!("check_in:{now}"), goal, now as i64],
         )?;
         tx.commit()?;
         Ok(true)
@@ -1293,6 +1400,17 @@ impl Mind {
             if fact["historical"] == true {
                 continue;
             }
+            if let Some(event) = fact["event"].as_i64() {
+                current = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session_events WHERE id = ?1 AND current = 1)",
+                    [event],
+                    |row| row.get(0),
+                )?;
+                if !current {
+                    return Ok(false);
+                }
+                continue;
+            }
             let (Some(id), Some(revision)) = (fact["id"].as_i64(), fact["revision"].as_i64())
             else {
                 return Ok(false);
@@ -1328,10 +1446,14 @@ impl Mind {
         {
             return Ok(None);
         }
-        let items = Self::pending_delegations(&tx)?;
+        let mut items = Self::pending_delegations(&tx)?;
+        // What needs the user comes first; the rest keeps the order it happened in.
+        items.sort_by_key(|update| update.historical || !urgent(&update.item.state));
         let mut lines = Vec::new();
         let mut facts = Vec::new();
         let mut current = Vec::new();
+        let mut news = Vec::new();
+        let mut spoken = Vec::new();
         for update in &items {
             let item = &update.item;
             let state = match item.state.as_str() {
@@ -1355,9 +1477,10 @@ impl Mind {
                 let live = liveness(item);
                 line.push(' ');
                 line.push_str(&live.describe(now));
+                news.push((urgent(&item.state), line.clone()));
                 Some(live)
             };
-            lines.push(line);
+            lines.push((!update.historical && urgent(&item.state), line));
             facts.push(serde_json::json!({
                 "id": item.id,
                 "revision": update.revision,
@@ -1370,9 +1493,36 @@ impl Mind {
                 "liveness": live,
             }));
         }
+        for item in &current {
+            spoken.push((urgent(&item.state), spoken_report(&[item])));
+        }
+        for event in Self::pending_events(&tx)? {
+            let line = event.line();
+            let urgent = urgent(&event.state);
+            news.push((urgent, line.clone()));
+            lines.push((urgent, line));
+            spoken.push((urgent, event.speech()));
+            facts.push(serde_json::json!({
+                "event": event.id,
+                "historical": false,
+                "source": if event.state == "check_in" { "check-in" } else { "another session in this project" },
+                "goal": clip_to(&event.title, 100),
+                "sessionId": event.session_id,
+                "reportedState": event.state,
+                "currentState": event.state,
+                "report": event.detail,
+            }));
+        }
         if !lines.is_empty() {
             tx.execute("DELETE FROM delegation_updates", [])?;
-            let text = lines.join("\n");
+            tx.execute("UPDATE session_events SET told = 1", [])?;
+            tx.execute(
+                "DELETE FROM session_events WHERE told = 1 AND current = 0 AND id NOT IN
+                     (SELECT id FROM session_events ORDER BY id DESC LIMIT ?1)",
+                [MAX_TOLD_EVENTS],
+            )?;
+            let text = joined(&mut lines);
+            let needs_user = spoken.iter().any(|(urgent, _)| *urgent);
             tx.execute(
                 "INSERT INTO episodes (at, text) VALUES (?1, ?2)",
                 params![now as i64, format!("{DELEGATION_FOLLOW_UP_PREFIX}{text}")],
@@ -1380,8 +1530,10 @@ impl Mind {
             tx.commit()?;
             return Ok(Some(DelegationNotice {
                 text,
-                speech: spoken_report(&current),
+                speech: combined_speech(spoken),
                 facts,
+                news: joined(&mut news),
+                urgent: needs_user,
             }));
         }
         Ok(None)
@@ -1560,6 +1712,7 @@ impl Mind {
              DELETE FROM proposals;
              DELETE FROM episodes;
              DELETE FROM delegation_updates;
+             DELETE FROM session_events;
              DELETE FROM delegations;
              DELETE FROM meta WHERE key != 'delegation_updates_migrated';",
         )?;
@@ -1772,6 +1925,95 @@ impl Mind {
             .into_iter()
             .map(|update| update.item)
             .collect())
+    }
+
+    /// Reconcile other sessions' events with what is true now. `seen` is every failure, approval
+    /// or question currently showing; `settled` decides whether an unseen event is over.
+    pub fn observe_sessions(
+        &mut self,
+        seen: &[SessionEvent],
+        settled: impl Fn(&str, &str, &str) -> bool,
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let live: Vec<(i64, String, String, String)> = self
+            .db
+            .prepare(
+                "SELECT id, key, session_id, state FROM session_events
+                 WHERE current = 1 AND session_id IS NOT NULL",
+            )?
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let over: Vec<i64> = live
+            .iter()
+            .filter(|(_, key, session, state)| {
+                !seen.iter().any(|event| event.key == *key) && settled(key, session, state)
+            })
+            .map(|(id, ..)| *id)
+            .collect();
+        let new: Vec<&SessionEvent> = seen
+            .iter()
+            .filter(|event| !live.iter().any(|(_, key, ..)| *key == event.key))
+            .collect();
+        if over.is_empty() && new.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        for id in over {
+            tx.execute(
+                "DELETE FROM session_events WHERE id = ?1 AND told = 0",
+                [id],
+            )?;
+            tx.execute("UPDATE session_events SET current = 0 WHERE id = ?1", [id])?;
+        }
+        for event in new {
+            tx.execute(
+                "INSERT INTO session_events (key, session_id, state, title, detail, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(key) DO UPDATE SET current = 1",
+                params![
+                    event.key,
+                    event.session_id,
+                    event.state,
+                    clip_to(&event.title, 100),
+                    event.detail.as_deref().map(clip),
+                    now as i64
+                ],
+            )?;
+        }
+        tx.commit()
+    }
+
+    fn pending_events(db: &Connection) -> rusqlite::Result<Vec<PendingEvent>> {
+        db.prepare(
+            "SELECT id, session_id, state, title, detail FROM session_events
+             WHERE told = 0 AND current = 1 ORDER BY id",
+        )?
+        .query_map([], |row| {
+            Ok(PendingEvent {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                state: row.get(2)?,
+                title: row.get(3)?,
+                detail: row.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// The untold states a wake would report, with superseded ones left out.
+    pub fn pending_states(&self) -> rusqlite::Result<Vec<String>> {
+        Ok(Self::pending_delegations(&self.db)?
+            .into_iter()
+            .filter(|update| !update.historical)
+            .map(|update| update.item.state)
+            .chain(Self::pending_events(&self.db)?.into_iter().map(|e| e.state))
+            .collect())
+    }
+
+    pub fn has_notice(&self) -> rusqlite::Result<bool> {
+        Ok(!Self::pending_delegations(&self.db)?.is_empty()
+            || !Self::pending_events(&self.db)?.is_empty())
     }
 
     fn pending_delegations(db: &Connection) -> rusqlite::Result<Vec<PendingUpdate>> {

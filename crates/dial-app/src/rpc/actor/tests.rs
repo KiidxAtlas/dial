@@ -3125,3 +3125,75 @@ fn generate_image_runs_the_shared_owner_under_session_policy() {
     );
     assert!(served.join().unwrap().contains("a red kite"));
 }
+
+#[test]
+fn a_fired_watch_starts_one_turn_for_an_idle_interactive_client() {
+    use crate::llm::fake;
+    let sse = |delta: Value, finish: &str| {
+        fake::Script::Sse(format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":delta,"finish_reason":finish}]})
+        ))
+    };
+    let call = |id: &str, name: &str, args: Value| {
+        sse(
+            json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
+            "tool_calls",
+        )
+    };
+    let server = fake::serve_chat_with_optional_probes(vec![
+        call("c1", "tools", json!({"action":"load","names":["bg"]})),
+        call(
+            "c2",
+            "jobs",
+            json!({"action":"watch","name":"deploy","after_secs":1}),
+        ),
+        sse(json!({"content":"Watching."}), "stop"),
+        sse(json!({"content":"The timer fired."}), "stop"),
+    ]);
+    with_runtime_at(
+        &format!("{}/v1", server.url),
+        |config| {
+            config.integrations = vec!["monitor".into()];
+            config.coordination.enabled = false;
+            config.verification.enabled = false;
+        },
+        |runtime| {
+            runtime.acp = false;
+            runtime.agent.set_skillful(Some(false)).unwrap();
+            let armed = runtime
+                .handle_request(
+                    &json!({"method":"send","params":{"text":"Tell me when the timer fires"}}),
+                )
+                .unwrap();
+            assert_eq!(armed["text"], "Watching.");
+            assert_eq!(armed["watching"], true, "{armed}");
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while Instant::now() < deadline && !runtime.agent.monitor_wake_pending() {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert_eq!(
+                runtime.wake_due().unwrap(),
+                None,
+                "only interactive clients get unrequested turns"
+            );
+            runtime.ui.out.output.lock().unwrap().interactive = true;
+            runtime.worker_prompt_queued.store(true, Ordering::SeqCst);
+            assert_eq!(runtime.wake_due().unwrap(), None, "a prompt goes first");
+            runtime.worker_prompt_queued.store(false, Ordering::SeqCst);
+            assert_eq!(runtime.wake_due().unwrap(), Some(MONITOR_WAKE));
+            let reply = runtime
+                .handle_request(&json!({"method":MONITOR_WAKE,"_collaboration":true}))
+                .unwrap();
+            assert_eq!(reply["text"], "The timer fired.");
+            assert!(reply["watching"].is_null(), "{reply}");
+            assert_eq!(runtime.wake_due().unwrap(), None, "one wake per watch");
+            assert!(
+                runtime
+                    .handle_request(&json!({"method":MONITOR_WAKE}))
+                    .is_err(),
+                "a client cannot ask for a wake"
+            );
+        },
+    );
+}

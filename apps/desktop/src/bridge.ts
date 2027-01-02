@@ -101,6 +101,7 @@ export const collabApi = {
     invoke<void>('collab_reset', { workspaceRoot, scope, sessionId }),
   removeNote: (workspaceRoot: string, id: number) => invoke<void>('collab_remove_note', { workspaceRoot, id }),
   manage: (workspaceRoot: string, action: CompanionBoardAction) => invoke<void>('collab_manage', { workspaceRoot, action }),
+  draft: (workspaceRoot: string, drafting: boolean) => invoke<void>('collab_draft', { workspaceRoot, drafting }),
   setAutonomy: (workspaceRoot: string, enabled: boolean) => invoke<void>('collab_set_autonomy', { workspaceRoot, enabled }),
   research: (workspaceRoot: string, topic?: string | null) =>
     invoke<void>('collab_research', { workspaceRoot, topic: topic?.trim() || null }),

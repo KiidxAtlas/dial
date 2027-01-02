@@ -1081,6 +1081,7 @@ fn a_running_delegation_without_activity_wakes_once_without_stopping_the_worker(
             method: "send".into(),
             result: Ok(json!({"outcome":"completed", "text":"Worker eventually finished"})),
         });
+    fixture.chat.last_wake_turn = None; // The gap between automatic turns has its own test.
     fixture.expect_model_reply("done");
     assert_eq!(fixture.chat.board().delegations[0].state, "done");
     assert!(fixture.chat.delegations.is_empty());
@@ -1419,10 +1420,27 @@ fn a_finished_delegation_speaks_with_the_mic_off_only_when_the_speaker_is_on() {
     let mut fixture = WakeFixture::new();
     fixture.chat.voice.speak_replies = false;
     fixture.set_state("done");
+    // Nobody would hear or read a model reply while Companion is closed.
+    fixture
+        .tabs
+        .add_background(Tab::new(Model::starting(), None));
+    let away = fixture.tabs.iter().last().unwrap().id;
+    let away = fixture.tabs.position(|tab| tab.id == away).unwrap();
+    fixture.tabs.switch(away);
     assert!(fixture.wait_for_reply().contains("Verify fixture: done."));
     assert!(fixture.tick().is_none());
     assert_eq!(fixture.spoken(), "");
     assert_eq!(fixture.requests(), "");
+
+    let mut fixture = WakeFixture::new();
+    fixture.chat.voice.speak_replies = false;
+    fixture.set_state("done");
+    fixture.expect_wake("done");
+    assert_eq!(
+        fixture.spoken(),
+        "",
+        "a silent Companion still replies in text"
+    );
 }
 
 const RESEARCH_NOTE: &str = "The client retries once.";
@@ -2211,4 +2229,297 @@ fn disconnect_during_an_accepted_turn_cannot_publish_a_stall_or_resend() {
     assert_eq!(delegation_state(&mut f), "running");
     assert!(!f.chat.has_delegation_follow_up());
     assert!(f.requests().is_empty() && f.spoken().is_empty());
+}
+
+/// A session in the same project that Companion did not start, in the middle of a turn.
+fn other_session(f: &mut WakeFixture, session: &str) -> u64 {
+    let mut tab = Tab::new(Model::starting(), None);
+    tab.apply(crate::engine::Update::Connected(Box::new(
+        dial_client::Ready {
+            session_id: session.into(),
+            engine_version: None,
+            model: "fixture".into(),
+            supported_protocol_versions: vec![1],
+            methods: vec![],
+            capabilities: vec![],
+            raw: serde_json::json!({}),
+        },
+    )));
+    let request = dial_client::RequestId::for_voice_turn(77).unwrap();
+    tab.model.conversation.push_turn("Ship it", 0, request);
+    let id = tab.id;
+    f.tabs.add_background(tab);
+    id
+}
+
+fn settle_other(f: &mut WakeFixture, id: u64, outcome: &str) {
+    let index = f.tabs.position(|tab| tab.id == id).unwrap();
+    f.tabs
+        .get_mut(index)
+        .unwrap()
+        .apply(crate::engine::Update::Message(
+            dial_client::Message::Response {
+                id: dial_client::RequestId::for_voice_turn(77).unwrap(),
+                method: "send".into(),
+                result: Ok(serde_json::json!({"outcome":outcome,"text":"Worker text"})),
+            },
+        ));
+}
+
+fn other_event(f: &mut WakeFixture, id: u64, kind: &str, body: serde_json::Value) {
+    let index = f.tabs.position(|tab| tab.id == id).unwrap();
+    f.tabs
+        .get_mut(index)
+        .unwrap()
+        .model
+        .conversation
+        .apply_event(&dial_client::Event {
+            kind: kind.into(),
+            body,
+        });
+}
+
+fn notice_result(f: &WakeFixture, text: &str) {
+    std::fs::write(
+        f.dir.path().join("notice-result"),
+        serde_json::json!({"outcome":"completed","text":text}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn other_sessions_wake_companion_only_when_they_fail_or_need_the_user() {
+    use serde_json::json;
+    for (outcome, state) in [
+        ("completed", None),
+        ("interrupted", None),
+        ("failed", Some("failed")),
+        ("incomplete", Some("failed")),
+        ("needs_input", Some("needs answer")),
+    ] {
+        let mut f = WakeFixture::new();
+        let id = other_session(&mut f, "other");
+        assert!(f.tick().is_none());
+        assert!(!f.chat.has_delegation_follow_up(), "working is not news");
+        settle_other(&mut f, id, outcome);
+        match state {
+            None => {
+                assert!(f.tick().is_none());
+                assert!(!f.chat.has_delegation_follow_up(), "{outcome}");
+                assert!(f.requests().is_empty(), "{outcome}");
+            }
+            Some(state) => {
+                let reply = f.wait_for_reply();
+                assert!(reply.contains(&format!(": {state}.")), "{outcome}: {reply}");
+                assert!(!f.requests().contains("Worker text"));
+                for _ in 0..3 {
+                    assert!(f.tick().is_none());
+                }
+                assert_eq!(f.requests().lines().count(), 1, "{outcome}");
+            }
+        }
+    }
+
+    for (kind, body, state) in [
+        (
+            "approval",
+            json!({"approval_id":"a1","tool":"bash","summary":"check"}),
+            "needs approval",
+        ),
+        (
+            "question",
+            json!({"request":{"question_id":"q","questions":[{"question":"Which branch?"}]}}),
+            "needs answer",
+        ),
+    ] {
+        let mut f = WakeFixture::new();
+        let id = other_session(&mut f, "other");
+        other_event(&mut f, id, kind, body);
+        let reply = f.wait_for_reply();
+        assert!(reply.contains(&format!(": {state}.")), "{reply}");
+        for _ in 0..3 {
+            assert!(f.tick().is_none());
+        }
+        assert_eq!(f.requests().lines().count(), 1, "{kind}");
+        let index = f.tabs.position(|tab| tab.id == id).unwrap();
+        let conversation = &f.tabs.get_mut(index).unwrap().model.conversation;
+        assert!(
+            conversation.question().is_some() || conversation.pending_approvals().len() == 1,
+            "a wake settles nothing"
+        );
+    }
+}
+
+#[test]
+fn a_lost_connection_in_another_working_session_wakes_once() {
+    let mut f = WakeFixture::new();
+    let id = other_session(&mut f, "other");
+    let index = f.tabs.position(|tab| tab.id == id).unwrap();
+    f.tabs
+        .get_mut(index)
+        .unwrap()
+        .apply(crate::engine::Update::Message(
+            dial_client::Message::Disconnected {
+                outstanding: vec![],
+            },
+        ));
+    let reply = f.wait_for_reply();
+    assert!(reply.contains(": disconnected."), "{reply}");
+    assert!(f.tick().is_none());
+    assert_eq!(f.requests().lines().count(), 1);
+}
+
+#[test]
+fn private_and_delegated_sessions_are_not_reported_as_other_sessions() {
+    use serde_json::json;
+    let approval = json!({"approval_id":"a1","tool":"bash","summary":"check"});
+    let mut f = WakeFixture::new();
+    let private = other_session(&mut f, "private");
+    let index = f.tabs.position(|tab| tab.id == private).unwrap();
+    f.tabs.get_mut(index).unwrap().companion_private = true;
+    // The fixture's own delegated session, whose launch observer has retired.
+    let own = other_session(&mut f, "worker");
+    for id in [private, own] {
+        other_event(&mut f, id, "approval", approval.clone());
+    }
+    let reply = f.wait_for_reply();
+    assert!(reply.contains("Verify fixture: needs approval."), "{reply}");
+    assert!(!reply.contains("Other session"), "{reply}");
+}
+
+#[test]
+fn a_wake_may_stay_silent_about_a_completion_but_not_a_failure() {
+    const SILENT: &str = "```collab\n{\"action\":\"answer\"}\n```";
+    let mut f = WakeFixture::new();
+    notice_result(&f, SILENT);
+    f.set_state("done");
+    f.wait_until(|f| !f.requests().is_empty() && f.chat.delegation_wake.is_none());
+    assert!(f.spoken().is_empty());
+    assert!(!f.chat.has_delegation_follow_up());
+
+    let mut f = WakeFixture::new();
+    notice_result(&f, SILENT);
+    f.set_state("failed");
+    assert!(f.wait_for_reply().contains("Verify fixture: failed."));
+}
+
+#[test]
+fn automatic_turns_are_spaced_and_limited_until_the_user_speaks() {
+    let mut f = WakeFixture::new();
+    f.set_state("done");
+    f.expect_wake("done");
+    assert_eq!(f.chat.wake_turns, 1);
+    // Let the short notice interval pass so that only the longer turn gap can hold this back.
+    let rest = |f: &mut WakeFixture| {
+        let due = f.chat.mind().unwrap().delegation_notice_at().unwrap();
+        while due.is_some_and(|at| super::now() < at) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    rest(&mut f);
+    f.set_state("cancelled");
+    assert!(f.tick().is_none());
+    assert!(f.chat.has_delegation_follow_up(), "held, not lost");
+    assert_eq!(f.requests().lines().count(), 1);
+
+    // Something that needs the user does not wait for the gap.
+    f.set_state("needs_approval");
+    assert!(f.wait_for_reply().contains("needs approval"));
+    assert_eq!(f.requests().lines().count(), 2);
+
+    f.chat.wake_turns = super::WAKE_TURNS;
+    rest(&mut f);
+    f.set_state("failed");
+    assert!(f.wait_for_reply().contains("Verify fixture: failed."));
+    assert_eq!(f.requests().lines().count(), 2, "text only past the limit");
+    f.chat.user_spoke();
+    assert_eq!(f.chat.wake_turns, 0);
+}
+
+#[test]
+fn a_draft_holds_news_back_then_gets_text_without_a_turn() {
+    let mut f = WakeFixture::new();
+    f.chat.drafts[1] = Some(super::now() + super::DRAFT_HOLD);
+    f.set_state("done");
+    for _ in 0..3 {
+        assert!(f.tick().is_none());
+    }
+    assert!(f.chat.has_delegation_follow_up());
+    f.chat.drafts[1] = Some(super::now() - 1); // Left untouched.
+    assert!(f.wait_for_reply().contains("Verify fixture: done."));
+    assert!(f.requests().is_empty() && f.spoken().is_empty());
+
+    let mut f = WakeFixture::new();
+    f.chat.drafts[0] = Some(super::now() + super::DRAFT_HOLD);
+    f.set_state("done");
+    assert!(f.tick().is_none());
+    f.chat.drafts[0] = None; // Sent or cleared.
+    f.expect_wake("done");
+}
+
+#[test]
+fn news_resolved_during_a_companion_turn_is_never_told() {
+    use serde_json::json;
+    let mut f = WakeFixture::new();
+    let request = dial_client::RequestId::for_voice_turn(999).unwrap();
+    f.tabs
+        .active_mut()
+        .model
+        .conversation
+        .push_turn("User turn", 0, request);
+    let id = other_session(&mut f, "other");
+    let approval = json!({"approval_id":"a1","tool":"bash","summary":"check"});
+    other_event(&mut f, id, "approval", approval);
+    assert!(f.tick().is_none());
+    assert!(f.chat.has_delegation_follow_up(), "queued behind the turn");
+    let resolved = json!({"approval_id":"a1"});
+    other_event(&mut f, id, "approval_resolved", resolved);
+    f.tabs
+        .active_mut()
+        .model
+        .conversation
+        .apply(&dial_client::Message::Response {
+            id: request,
+            method: "send".into(),
+            result: Ok(json!({"text":"User turn finished"})),
+        });
+    let host = Host {
+        spawn: &|_| panic!("the fixture already has a Companion conversation"),
+        wake_at: &|_| {},
+        allow_work: true,
+        identity_scope: None,
+    };
+    let update = f.chat.observe(&mut f.tabs, &host).unwrap().unwrap();
+    assert_eq!(update.reply.as_deref(), Some("User turn finished"));
+    for _ in 0..3 {
+        assert!(f.tick().is_none());
+    }
+    assert!(f.requests().is_empty());
+}
+
+#[test]
+fn a_due_check_in_wakes_and_pausing_companion_holds_every_wake() {
+    let mut f = WakeFixture::new();
+    f.chat.mind().unwrap().set_held(true).unwrap();
+    f.set_state("failed");
+    let id = other_session(&mut f, "other");
+    settle_other(&mut f, id, "failed");
+    for _ in 0..3 {
+        assert!(f.tick().is_none());
+    }
+    assert!(f.requests().is_empty() && f.spoken().is_empty());
+
+    let mut f = WakeFixture::new();
+    f.chat.record_plan(
+        "Sure.\n```collab\n{\"action\":\"delegate\",\"research\":[\"the deploy\"],\"check_in\":{\"minutes\":30,\"what\":\"the deploy\"}}\n```".into(),
+    );
+    f.chat.self_steps = super::SELF_STEPS; // Only the wake is under test, not its research.
+    let mind = f.chat.mind().unwrap();
+    assert!(mind.queue_due_check_in(super::now() + 3600).unwrap());
+    let reply = f.wait_for_reply();
+    assert!(
+        reply.contains("Check-in due: Check back on: the deploy."),
+        "{reply}"
+    );
+    assert_eq!(f.requests().lines().count(), 1);
 }

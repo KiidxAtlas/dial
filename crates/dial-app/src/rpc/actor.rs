@@ -29,11 +29,14 @@ type Controls = (
 const WORK_WAKE: &str = "_work_wake";
 /// Internal request for a turn that answers project-peer news (`coordination.auto_wake`).
 const PEER_WAKE: &str = "_peer_wake";
+/// Internal request for a turn that continues the task after one of its application watches fired.
+const MONITOR_WAKE: &str = "_monitor_wake";
 
 /// Why the actor is starting a turn that no prompt asked for.
 #[derive(Clone, Copy)]
 enum Resume {
     Work,
+    Monitor,
     Peer,
 }
 
@@ -684,7 +687,15 @@ impl ActorRuntime<'_> {
             }
             if matches!(
                 request["method"].as_str(),
-                Some("send" | "send_once" | "live_listen" | "retry" | WORK_WAKE | PEER_WAKE)
+                Some(
+                    "send"
+                        | "send_once"
+                        | "live_listen"
+                        | "retry"
+                        | WORK_WAKE
+                        | MONITOR_WAKE
+                        | PEER_WAKE
+                )
             ) {
                 if !self.acp {
                     self.worker_query_cache
@@ -801,7 +812,8 @@ impl ActorRuntime<'_> {
             .is_ok()
     }
 
-    /// Which unrequested turn may start now, from settled background work or peer news. Only a client that declared
+    /// Which unrequested turn may start now, from settled background work, a fired application watch
+    /// or peer news. Only a client that declared
     /// itself interactive gets unrequested turns; for others the results wait for the next prompt.
     fn wake_due(&mut self) -> Result<Option<&'static str>> {
         if self.acp
@@ -829,6 +841,8 @@ impl ActorRuntime<'_> {
         }
         let method = if self.agent.work_wake_pending(&mut self.ui) {
             WORK_WAKE
+        } else if self.agent.monitor_wake_pending() {
+            MONITOR_WAKE
         } else {
             match self.agent.peer_wake_pending() {
                 Ok(true) => PEER_WAKE,
@@ -855,6 +869,7 @@ impl ActorRuntime<'_> {
 
     fn cancel_wakes(&mut self) {
         self.agent.cancel_work_wake();
+        self.agent.cancel_monitor_wake();
         self.agent.cancel_peer_wake();
     }
 
@@ -1420,7 +1435,7 @@ impl ActorRuntime<'_> {
         }
         if matches!(
             method,
-            "send" | "send_once" | "retry" | "live_listen" | WORK_WAKE | PEER_WAKE
+            "send" | "send_once" | "retry" | "live_listen" | WORK_WAKE | MONITOR_WAKE | PEER_WAKE
         ) || goal_compute
             || contract.is_some()
         {
@@ -1681,6 +1696,9 @@ impl ActorRuntime<'_> {
             "retry" => self.retry(params),
             // Wire requests cannot carry the marker, so only `idle_request` reaches this.
             WORK_WAKE if request["_collaboration"] == true => self.resume_unprompted(Resume::Work),
+            MONITOR_WAKE if request["_collaboration"] == true => {
+                self.resume_unprompted(Resume::Monitor)
+            }
             PEER_WAKE if request["_collaboration"] == true => self.resume_unprompted(Resume::Peer),
             "state" => Ok(state_projection(&self.agent)),
             "plan" => {
@@ -2719,6 +2737,7 @@ impl ActorRuntime<'_> {
         let turn = if let Some(why) = self.resuming {
             match why {
                 Resume::Work => self.agent.resume_from_work(&mut self.ui),
+                Resume::Monitor => self.agent.resume_from_monitor(&mut self.ui),
                 Resume::Peer => self.agent.resume_from_peer(&mut self.ui),
             }
         } else if companion_notice {
@@ -2805,6 +2824,9 @@ impl ActorRuntime<'_> {
             result["run_id"] = json!(run.run_id);
         }
         result["playback_started"] = json!(playback_started);
+        if self.agent.monitor_wakeup_interval().is_some() {
+            result["watching"] = json!(true);
+        }
         if let Some(transcript) = transcript {
             result["transcript"] = json!(transcript);
         }

@@ -402,6 +402,11 @@ impl Tab {
         })
     }
 
+    /// The turn ended since the last `Tabs::session_notices`.
+    pub(crate) fn turn_just_ended(&self) -> bool {
+        self.turn_ended
+    }
+
     pub fn protects_work(&self) -> bool {
         self.busy()
             || self.waiting()
@@ -1966,6 +1971,8 @@ impl Tabs {
                 && !retained.contains(&self.mux.tabs()[index].id)
                 && !self.mux.tabs()[index].protects_work()
                 && !self.mux.tabs()[index].model.voice.playback_pending()
+                // Closing the engine would end the watch it is waiting on.
+                && !self.mux.tabs()[index].model.conversation.watching()
             {
                 closed.push(self.detach_background(index));
             } else {

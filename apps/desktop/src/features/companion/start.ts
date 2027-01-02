@@ -42,6 +42,7 @@ const native: Transport = {
   approve: (generation, approvalId, decision) => invoke('collab_widget_approve', { generation, approvalId, decision }),
   answer: (generation, questionId, choice, text) => invoke('collab_widget_answer', { generation, questionId, choice, text }),
   autonomy: (generation, enabled) => invoke('collab_widget_autonomy', { generation, enabled }),
+  draft: (generation, drafting) => invoke('collab_widget_draft', { generation, drafting }),
   research: (generation, topic) => invoke('collab_widget_research', { generation, topic: topic?.trim() || null }),
   open: (generation) => invoke('collab_widget_open', { generation }),
   close: (generation) => invoke('collab_widget_close', { generation }),

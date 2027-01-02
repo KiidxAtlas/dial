@@ -8140,6 +8140,32 @@ test(`${browserName}: Companion Research controls its queue and adds reports wit
   } finally { await page.close(); }
 });
 
+test(`${browserName}: an unsent draft to Companion holds its updates until cleared`, async () => {
+  const page = await browser.newPage();
+  try {
+    await companionBoard(page);
+    await page.evaluate(() => {
+      const ipc = window.__dialDevInternals;
+      const invoke = ipc.invoke.bind(ipc);
+      window.draftCalls = [];
+      ipc.invoke = (command, args) => {
+        if (command !== 'collab_draft') return invoke(command, args);
+        window.draftCalls.push(args.drafting);
+        return Promise.resolve(null);
+      };
+    });
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.fill('One moment');
+    await page.waitForFunction(() => window.draftCalls.at(-1) === true);
+    await prompt.fill('');
+    await page.waitForFunction(() => window.draftCalls.at(-1) === false);
+    await page.evaluate(() => { window.draftCalls = []; window.__preview.patch({ collabSessionId: 'another-chat' }); });
+    await prompt.fill('Not for Companion');
+    await page.waitForTimeout(100);
+    assert.deepEqual(await page.evaluate(() => window.draftCalls), []);
+  } finally { await page.close(); }
+});
+
 test(`${browserName}: Companion Working on separates unknown, recovered and stalled activity`, async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
   try {

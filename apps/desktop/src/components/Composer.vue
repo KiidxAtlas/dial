@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { OpenSnapshot } from "../types";
-import { desktopVoiceSetup, engine, showToast, snapshot } from "../bridge";
+import { collabApi, desktopVoiceSetup, engine, showToast, snapshot } from "../bridge";
 import VoiceSetupPrompt from './VoiceSetupPrompt.vue';
 import ChatLive from '../features/companion/ChatLive.vue';
 import { MAX_ATTACHMENTS } from "../attachmentFormats";
@@ -130,6 +130,17 @@ function editHeard(text: string) {
   focus();
 }
 const hasContent = computed(() => !!draft.value.text.trim() || draft.value.attachments.length > 0);
+/** Companion's automatic updates wait for an unsent draft to it. Each edit renews the wait. */
+const companionDraftRoot = computed(() => hasContent.value && props.snap.sessionId && props.snap.sessionId === props.snap.collabSessionId
+  ? props.snap.workspace.root : null);
+const holdUpdates = (root: string | null | undefined, drafting: boolean) => {
+  if (root) void collabApi.draft(root, drafting).catch(() => {});
+};
+watch([companionDraftRoot, () => draft.value.text, () => draft.value.attachments.length], ([root], [before]) => {
+  if (before !== root) holdUpdates(before, false);
+  holdUpdates(root, true);
+}, { immediate: true });
+onUnmounted(() => holdUpdates(companionDraftRoot.value, false));
 const ready = computed(() => draftReady(draft.value) && draft.value.attachments.length <= MAX_ATTACHMENTS);
 const liveDraft = computed(() => props.snap.connection.state === 'live' && ready.value && hasContent.value);
 const canQueue = computed(() => liveDraft.value && !!props.snap.sessionId && props.snap.turnRunning &&

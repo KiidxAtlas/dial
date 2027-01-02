@@ -92,6 +92,8 @@ export type Transport = {
   answer: (generation: number, questionId: string, choice: string | null, text: string | null) => Promise<void>;
   /** Let Companion keep researching on its own, or hold it until the user lets it go. */
   autonomy: (generation: number, enabled: boolean) => Promise<void>;
+  /** Automatic updates wait while the user has an unsent draft. */
+  draft?: (generation: number, drafting: boolean) => Promise<void>;
   /** Start a project + memory research pass, optionally focused on a specific topic. */
   research: (generation: number, topic?: string | null) => Promise<void>;
   open: (generation: number) => Promise<void>;
