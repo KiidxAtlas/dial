@@ -17,10 +17,6 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
-### Fixed
-
-- Dial Desktop release builds can compile the bundled FFmpeg and ffprobe on Windows x64 and Arm64. This build failure kept Desktop 0.4.16 from being published. Pull requests that change the media build now run it on both.
-
 ## [0.4.16] - 2027-01-01
 
 ### Changed
@@ -77,6 +73,8 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 - Computer use now supports Set-of-Mark annotated screenshots (`win.screenshot({annotate: true})` / `win.observe({annotate: true})`) with content-prioritized selection, badge collision avoidance, and visual contrast-region fallback (`v1`..`vN`) on sparse-AX/canvas apps; native single-lease `win.batch(steps, {takeover?, stopOnDialog?})` across macOS, Windows, and Linux X11 to eliminate per-step focus flicker; change-aware `win.waitUntil({ax?, axGone?, text?, changed?, settled?, dialog?})` backed by zero-PNG-encode `captureDiff` and `screenshot({skipUnchanged: true})`; smart web/native `el.fill(text, {takeover?, submit?})` and `el.activate()` click fallback for non-`AXPress` web links; `win.dialogs()` for discovering same-process sheets and modal dialogs; and an opt-in cross-platform live GUI test harness (`crates/dial-computer/tests/live_gui_harness.rs`).
 
 ### Fixed
+
+- Dial Desktop release builds compile the bundled FFmpeg and ffprobe on Windows x64 and Arm64. This build failure delayed Desktop 0.4.16; the 0.4.16 CLI was not affected. Pull requests that change the media build now run it on both.
 
 - Selected text in a Dial Desktop chat stays in place when a turn ends or the prompt box gets shorter.
 
