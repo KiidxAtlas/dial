@@ -17,6 +17,11 @@ Release attribution uses local release-tag trees from `v0.1.4` through `v0.2.6`;
 
 ## [Unreleased]
 
+### Added
+
+- Companion in Dial Desktop wakes when work changes state, also with spoken replies off: when a job it delegated finishes, fails, stops, stalls, needs you or moves again after being blocked, when another open chat in the project fails, disconnects or needs you, and when a promised check-in comes due. Nearby changes share one update, updates wait for your draft, speech and the current turn, and automatic turns are limited. **Pause background research** turns this off. See [voice](docs/voice.md).
+- An application watch that fires now continues its task in Dial Desktop and other interactive RPC clients, as it already did in the terminal. Turn results include `watching: true` while a watch is armed.
+
 ## [0.4.16] - 2027-01-01
 
 ### Changed

@@ -238,6 +238,10 @@ async function act<T>(run: (generation: number) => Promise<T>): Promise<T | unde
 
 const hasDraft = computed(() => !!(draft.value || images.value.length || researchTopic.value));
 const hideOpenHint = ref(false);
+// Automatic updates wait for an unsent draft. Each edit renews the wait.
+watch([draft, images, researchTopic], () => {
+  if (transport.draft) void act(generation => transport.draft!(generation, hasDraft.value));
+}, { deep: true });
 const openHint = computed(() => hasDraft.value
   ? 'Open this chat in Dial. Unsent drafts stay in the widget.'
   : 'Open this same Companion chat in the main Dial window.');

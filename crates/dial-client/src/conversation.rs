@@ -215,6 +215,7 @@ pub struct Conversation {
     turn_request: Option<RequestId>,
     turn_run_id: Option<String>,
     turn_outcome: Option<String>,
+    watching: bool,
     guest_turn: bool,
     /// Whether assistant text streamed during the current turn. A response's text is shown
     /// only when nothing streamed, so an earlier attempt's partial text never hides it.
@@ -294,6 +295,11 @@ impl Conversation {
         self.turn_outcome.as_deref()
     }
 
+    /// Whether the last turn left an application watch armed that can resume this session.
+    pub fn watching(&self) -> bool {
+        self.watching
+    }
+
     /// When this client observed the active turn start, in Unix milliseconds.
     pub fn turn_started_at_ms(&self) -> Option<u64> {
         self.turn_started_at_ms
@@ -318,6 +324,7 @@ impl Conversation {
         self.turn_request = None;
         self.turn_run_id = None;
         self.turn_outcome = None;
+        self.watching = false;
         self.guest_turn = false;
         self.end_batch();
         self.waiting_for_background = false;
@@ -1073,6 +1080,7 @@ impl Conversation {
             }
             .to_owned(),
         );
+        self.watching = result.as_ref().is_ok_and(|body| body["watching"] == true);
         self.attempt_rows.clear();
         let streamed = std::mem::take(&mut self.turn_streamed);
         self.show_turn_result(result, streamed);

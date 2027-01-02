@@ -40,7 +40,7 @@ function addToDraft(finding: CollabFinding) {
       <button type="button" class="btn btn-quiet companion-push" :disabled="busy"
         :aria-label="mind.held ? 'Resume background research' : 'Pause background research'" @click="autonomy()">{{ mind.held ? 'Resume' : 'Pause' }}</button>
     </div>
-    <p class="companion-hint">Research is read-only. Reports are saved under Finished for this project. Add to draft copies a report without sending it. Pause holds the queue; use Stop research for a running task.</p>
+    <p class="companion-hint">Research is read-only. Reports are saved under Finished for this project. Add to draft copies a report without sending it. Pause holds the queue and Companion’s automatic updates; use Stop research for a running task.</p>
     <form class="companion-toolbar" @submit.prevent="start">
       <input v-model="topic" type="text" placeholder="Topic, or leave empty for a project review" aria-label="Research topic" />
       <button class="btn btn-primary" :disabled="busy">Start research</button>

@@ -691,6 +691,7 @@ pub(in crate::app) fn permits(label: &str, command: &str) -> bool {
                 | "collab_widget_approve"
                 | "collab_widget_answer"
                 | "collab_widget_autonomy"
+                | "collab_widget_draft"
                 | "collab_widget_research"
                 | "collab_widget_open"
                 | "collab_widget_close"
@@ -959,6 +960,17 @@ pub(in crate::app) fn collab_widget_autonomy(
 ) -> Result<(), String> {
     let root = owner(&webview, &app, generation)?;
     super::set_autonomy(&app.state::<Shared>(), &root, enabled)
+}
+
+#[tauri::command]
+pub(in crate::app) fn collab_widget_draft(
+    webview: Webview,
+    app: AppHandle,
+    generation: u32,
+    drafting: bool,
+) -> Result<(), String> {
+    let root = owner(&webview, &app, generation)?;
+    super::set_draft(&app.state::<Shared>(), &root, 1, drafting)
 }
 
 #[tauri::command]
